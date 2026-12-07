@@ -214,7 +214,7 @@ async def test_music_colour_light_sets_static_colour(hass):
     hass.states.async_set(LIGHT, "on", {"supported_color_modes": ["hs"]})
     entry = await _setup(hass)
     colour = "light.music_reactive_desk_music_colour"
-    assert hass.states.get(colour).state == "on"
+    assert hass.states.get(colour).state == "off"  # default mode is scroll
     await hass.services.async_call(
         "light", "turn_on", {"entity_id": colour, "hs_color": [240, 100], "brightness": 128}, blocking=True
     )
@@ -224,7 +224,19 @@ async def test_music_colour_light_sets_static_colour(hass):
     assert entry.options["max_brightness"] == 50
     state = hass.states.get(colour)
     assert state.attributes["hs_color"] == (240.0, 100.0)
+    # off returns to the previous mode and leaves Follow music alone
     await hass.services.async_call("light", "turn_off", {"entity_id": colour}, blocking=True)
     await hass.async_block_till_done()
-    assert entry.options["enabled"] is False
-    assert hass.states.get("switch.music_reactive_desk_follow_music").state == "off"
+    assert entry.options["mode"] == "scroll"
+    assert entry.options["enabled"] is True
+    assert hass.states.get(colour).state == "off"
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": "select.music_reactive_desk_colour_mode", "option": "frequency"},
+        blocking=True,
+    )
+    await hass.services.async_call("light", "turn_on", {"entity_id": colour}, blocking=True)
+    await hass.services.async_call("light", "turn_off", {"entity_id": colour}, blocking=True)
+    await hass.async_block_till_done()
+    assert entry.options["mode"] == "frequency"

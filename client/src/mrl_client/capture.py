@@ -11,6 +11,10 @@ import numpy as np
 
 from .analyzer import Analyzer, Features
 
+# Windows capture occasionally drops a few samples; harmless for the analysis. Set at import
+# (main thread): a filter set inside the capture thread doesn't apply on Python 3.14.
+warnings.filterwarnings("ignore", message="data discontinuity")
+
 SAMPLE_RATE = 48000
 BLOCK = 1024  # ~21 ms
 
@@ -62,7 +66,6 @@ class Capture(threading.Thread):
         self.stop_event = threading.Event()
 
     def run(self) -> None:
-        warnings.filterwarnings("ignore", message="data discontinuity")
         analyzer = Analyzer(sr=SAMPLE_RATE, hop=BLOCK)
         while not self.stop_event.is_set():
             try:

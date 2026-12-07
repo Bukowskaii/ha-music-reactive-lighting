@@ -78,7 +78,8 @@ Open the light's entry under **Devices & services â†’ Music Reactive Lighting â†
 
 Each enrolled light also gets entities you can put on a dashboard or use in automations:
 **Music colour** (a light-style control with a colour wheel: picking a colour switches to static
-mode, its brightness slider sets the maximum brightness, and on/off is Follow music),
+mode; on = static mode, off = back to the previous mode; its brightness slider sets the maximum
+brightness),
 **Follow music** (switch), **Colour mode** and **Brightness follows** (selects), and **Music session active** (binary sensor,
 with the path in use as an attribute).
 

@@ -1,7 +1,9 @@
 """Per-light "Music colour": a colour wheel for static mode, usable on dashboards.
 
-On/off is Follow music, the colour wheel sets the static colour (and switches to static
-mode), and the brightness slider sets the maximum brightness while music plays.
+On means static mode (the light holds this colour; only brightness follows the music); off
+returns to the mode used before (scroll or frequency). The colour wheel sets the colour and
+turns it on, and the brightness slider sets the maximum brightness while music plays.
+Whether the light follows the music at all is the separate Follow music switch.
 """
 
 from __future__ import annotations
@@ -21,9 +23,10 @@ from homeassistant.util import color as color_util
 
 from .colour import option
 from .const import (
+    MODE_SCROLL,
     MODE_STATIC,
     OPT_COLOR,
-    OPT_ENABLED,
+    OPT_LAST_MODE,
     OPT_MAX_BRIGHTNESS,
     OPT_MIN_BRIGHTNESS,
     OPT_MODE,
@@ -47,7 +50,7 @@ class MusicColourLight(MusicReactiveEntity, LightEntity):
 
     @property
     def is_on(self) -> bool:
-        return bool(option(self._entry.options, OPT_ENABLED))
+        return option(self._entry.options, OPT_MODE) == MODE_STATIC
 
     @property
     def hs_color(self) -> tuple[float, float]:
@@ -59,11 +62,13 @@ class MusicColourLight(MusicReactiveEntity, LightEntity):
         return round(option(self._entry.options, OPT_MAX_BRIGHTNESS) * 255 / 100)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        new: dict[str, Any] = {OPT_ENABLED: True}
+        new: dict[str, Any] = {OPT_MODE: MODE_STATIC}
+        current = option(self._entry.options, OPT_MODE)
+        if current != MODE_STATIC:
+            new[OPT_LAST_MODE] = current
         if ATTR_HS_COLOR in kwargs:
             hue, sat = kwargs[ATTR_HS_COLOR]
             new[OPT_COLOR] = list(color_util.color_hs_to_RGB(hue, sat))
-            new[OPT_MODE] = MODE_STATIC
         if ATTR_BRIGHTNESS in kwargs:
             top = max(1, round(kwargs[ATTR_BRIGHTNESS] * 100 / 255))
             new[OPT_MAX_BRIGHTNESS] = top
@@ -72,4 +77,6 @@ class MusicColourLight(MusicReactiveEntity, LightEntity):
         self._set_options(new)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        self._set_options({OPT_ENABLED: False})
+        if option(self._entry.options, OPT_MODE) == MODE_STATIC:
+            previous = self._entry.options.get(OPT_LAST_MODE, MODE_SCROLL)
+            self._set_options({OPT_MODE: previous if previous != MODE_STATIC else MODE_SCROLL})

@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .colour import option
-from .const import MODES, OPT_MODE, OPT_SOURCE, SOURCES
+from .const import MODE_STATIC, MODES, OPT_LAST_MODE, OPT_MODE, OPT_SOURCE, SOURCES
 from .entity import MusicReactiveEntity
 
 
@@ -29,7 +29,10 @@ class ModeSelect(MusicReactiveEntity, SelectEntity):
         return option(self._entry.options, OPT_MODE)
 
     async def async_select_option(self, option_value: str) -> None:
-        self._set_option(OPT_MODE, option_value)
+        values = {OPT_MODE: option_value}
+        if option_value == MODE_STATIC and self.current_option != MODE_STATIC:
+            values[OPT_LAST_MODE] = self.current_option  # where the Music colour control returns to
+        self._set_options(values)
 
 
 class SourceSelect(MusicReactiveEntity, SelectEntity):

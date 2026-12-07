@@ -17,6 +17,7 @@ OPT_MAX_RATE = "max_rate"
 OPT_MUSIC_MODE = "music_mode"
 OPT_SOURCE = "source"
 OPT_COLOR = "color"
+OPT_LAST_MODE = "last_mode"  # mode to return to when the Music colour control is turned off
 
 MODE_SCROLL = "scroll"
 MODE_FREQUENCY = "frequency"
