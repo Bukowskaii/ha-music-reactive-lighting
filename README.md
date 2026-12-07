@@ -17,6 +17,9 @@ desktop audio → mrl-client (analysis) → HA websocket API → integration →
 
 ## Install
 
+**Full walkthrough: [docs/setup.md](docs/setup.md)**, including how to create the access token,
+how to get a Tuya device's local key for Tuya Local, and troubleshooting. The short version:
+
 ### 1. The integration
 
 Until it's in the default catalog, add this repository as a custom repository in HACS
@@ -36,9 +39,11 @@ mrl-client login http://homeassistant.local:8123
 mrl-client run -v
 ```
 
-`login` asks for a **long-lived access token** (your HA profile → Security → Long-lived access
-tokens). The token must belong to an **administrator**. It is stored in your system keyring,
-or in a config file readable only by you if there is no keyring.
+`login` asks for a **long-lived access token**: in Home Assistant open your profile (your name at
+the bottom of the sidebar) → **Security** → **Long-lived access tokens** → **Create token**, and
+copy it (it is shown only once). The token must belong to an **administrator**. It is stored in
+your system keyring, or in a config file readable only by you if there is no keyring. Use Home
+Assistant's local address for the lowest delay.
 
 Play some music. The lights start following it within a second, and go back to exactly how they
 were about 2 seconds after the music stops, when you stop the client, or if it disconnects.
