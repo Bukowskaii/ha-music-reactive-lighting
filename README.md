@@ -66,7 +66,8 @@ Open the light's entry under **Devices & services → Music Reactive Lighting �
 | Setting | Default | What it does |
 |---|---|---|
 | Brightness follows | Bass | **Bass**: pulses with the kick drum and bass line. **Whole mix**: follows everything (vocals, synths, drums) |
-| Colour mode | Scroll | **Scroll**: colour moves slowly round the wheel. **Frequency**: colour follows the music, bass red → treble violet |
+| Colour mode | Scroll | **Scroll**: colour moves slowly round the wheel. **Frequency**: colour follows the music, bass red → treble violet. **Static**: one colour you pick, only brightness moves |
+| Static colour | pink | Colour wheel picker, used in static mode |
 | Scroll period | 60 s | One trip round the wheel in scroll mode |
 | Minimum / maximum brightness | 15 % / 100 % | Brightness range used while music plays |
 | Saturation | 100 % | Lower for pastel colours |

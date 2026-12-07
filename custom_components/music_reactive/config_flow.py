@@ -16,6 +16,7 @@ from .const import (
     MAX_RATE_LIMIT,
     MODES,
     OPT_BEAT_BOOST,
+    OPT_COLOR,
     OPT_CYCLE,
     OPT_ENABLED,
     OPT_MAX_BRIGHTNESS,
@@ -45,6 +46,7 @@ def options_schema(current: dict[str, Any]) -> vol.Schema:
             vol.Required(OPT_SOURCE, default=o[OPT_SOURCE]): selector.SelectSelector(
                 selector.SelectSelectorConfig(options=SOURCES, translation_key="source")
             ),
+            vol.Required(OPT_COLOR, default=list(o[OPT_COLOR])): selector.ColorRGBSelector(),
             vol.Required(OPT_CYCLE, default=o[OPT_CYCLE]): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=5, max=600, step=5, unit_of_measurement="s", mode="box")
             ),
@@ -111,6 +113,7 @@ class MusicReactiveOptionsFlow(OptionsFlow):
                 OPT_MAX_RATE,
             ):
                 user_input[key] = int(user_input[key])
+            user_input[OPT_COLOR] = [int(c) for c in user_input[OPT_COLOR]]
             return self.async_create_entry(data=user_input)
         return self.async_show_form(
             step_id="init", data_schema=options_schema(dict(self.config_entry.options))

@@ -27,17 +27,19 @@
           "max_rate": "Maximum updates per second",
           "music_mode": "Use the light's music mode when available",
           "enabled": "Enabled",
-          "source": "Brightness follows"
+          "source": "Brightness follows",
+          "color": "Static colour"
         },
         "data_description": {
-          "mode": "Scroll: the colour moves slowly round the wheel. Frequency: the colour follows the music, bass red through treble violet.",
+          "mode": "Scroll: the colour moves slowly round the wheel. Frequency: the colour follows the music, bass red through treble violet. Static: one colour you pick below.",
           "cycle": "Seconds for one trip round the colour wheel in scroll mode.",
           "min_brightness": "Brightness during the quietest parts while music plays.",
           "max_brightness": "Brightness at the loudest moments.",
           "beat_boost": "Extra brightness on each detected beat, fading over a quarter second. The analysis already follows hits, so start at 0.",
           "max_rate": "0 = automatic: 10 for the music-mode fast path, 2 for other lights. Lower it if the light lags or the network struggles.",
           "music_mode": "Turn off to drive a Tuya light through ordinary light commands instead.",
-          "source": "Whole mix: everything in the song (vocals, synths, drums). Bass: only the low end, so the light pulses with the kick drum and bass line."
+          "source": "Whole mix: everything in the song (vocals, synths, drums). Bass: only the low end, so the light pulses with the kick drum and bass line.",
+          "color": "Used in static mode: the light keeps this colour and only its brightness follows the music."
         }
       }
     },
@@ -49,7 +51,8 @@
     "mode": {
       "options": {
         "scroll": "Scroll",
-        "frequency": "Frequency"
+        "frequency": "Frequency",
+        "static": "Static"
       }
     },
     "source": {
@@ -70,7 +73,8 @@
         "name": "Colour mode",
         "state": {
           "scroll": "Scroll",
-          "frequency": "Frequency"
+          "frequency": "Frequency",
+          "static": "Static"
         }
       },
       "source": {

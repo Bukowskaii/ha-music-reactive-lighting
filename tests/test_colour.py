@@ -24,6 +24,15 @@ def test_frequency_mode_and_beat_boost():
     assert abs(c.brightness - 0.7) < 1e-9
 
 
+def test_static_mode_uses_picked_colour():
+    opts = {**DEFAULT_OPTIONS, "mode": "static", "color": [0, 0, 255], "saturation": 50}
+    c = compute(opts, Frame(intensity=1.0, freq=0.9, beat=False), now=123.0, beat_env=0)
+    assert c.hue == 240.0
+    assert c.saturation == 0.5
+    white = compute({**opts, "color": [255, 255, 255]}, Frame(1.0, 0, False), 0, 0)
+    assert white.saturation == 0.0
+
+
 def test_beat_envelope_decays():
     assert beat_envelope(1.0, None) == 0.0
     assert beat_envelope(1.0, 1.0) == 1.0

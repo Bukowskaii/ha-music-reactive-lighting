@@ -70,11 +70,12 @@ async def test_options_flow_validates_brightness(hass, light):
     bad = {**DEFAULT_OPTIONS, "min_brightness": 60, "max_brightness": 40}
     result = await hass.config_entries.options.async_configure(result["flow_id"], bad)
     assert result["errors"] == {"max_brightness": "max_below_min"}
-    good = {**DEFAULT_OPTIONS, "mode": "frequency", "cycle": 30.0}
+    good = {**DEFAULT_OPTIONS, "mode": "frequency", "cycle": 30.0, "color": [0.0, 128.0, 255.0]}
     result = await hass.config_entries.options.async_configure(result["flow_id"], good)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options["mode"] == "frequency"
     assert entry.options["cycle"] == 30
+    assert entry.options["color"] == [0, 128, 255]
     assert hass.states.get("select.music_reactive_desk_colour_mode").state == "frequency"
 
 

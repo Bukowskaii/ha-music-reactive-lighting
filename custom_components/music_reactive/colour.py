@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import colorsys
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,7 +11,9 @@ from .const import (
     DEFAULT_OPTIONS,
     FREQUENCY_HUE_SPAN,
     MODE_FREQUENCY,
+    MODE_STATIC,
     OPT_BEAT_BOOST,
+    OPT_COLOR,
     OPT_CYCLE,
     OPT_MAX_BRIGHTNESS,
     OPT_MIN_BRIGHTNESS,
@@ -54,7 +57,14 @@ def beat_envelope(now: float, last_beat: float | None) -> float:
 
 def compute(options: dict[str, Any], frame: Frame, now: float, beat_env: float) -> Colour:
     """Map a frame onto a colour using one light's options."""
-    if option(options, OPT_MODE) == MODE_FREQUENCY:
+    mode = option(options, OPT_MODE)
+    saturation = option(options, OPT_SATURATION) / 100.0
+    if mode == MODE_STATIC:
+        r, g, b = (max(0, min(255, int(c))) / 255.0 for c in option(options, OPT_COLOR))
+        h, s, _v = colorsys.rgb_to_hsv(r, g, b)
+        hue = h * 360.0
+        saturation *= s
+    elif mode == MODE_FREQUENCY:
         hue = frame.freq * FREQUENCY_HUE_SPAN
     else:
         cycle = max(1.0, float(option(options, OPT_CYCLE)))
@@ -68,7 +78,7 @@ def compute(options: dict[str, Any], frame: Frame, now: float, beat_env: float) 
     level = min(1.0, max(0.0, source) + boost * beat_env)
     return Colour(
         hue=hue % 360.0,
-        saturation=option(options, OPT_SATURATION) / 100.0,
+        saturation=saturation,
         brightness=lo + (hi - lo) * level,
     )
 
