@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from typing import Any
 
 import websockets
+from websockets.exceptions import ConnectionClosed, WebSocketException
 
 
 class AuthError(Exception):
@@ -44,6 +46,14 @@ class HAConnection:
         self.ha_version = ""
 
     async def connect(self) -> None:
+        try:
+            await self._handshake()
+        except AuthError:
+            raise
+        except (WebSocketException, ValueError) as e:  # HA restarting, proxy error page, etc.
+            raise ConnectionError(str(e) or type(e).__name__) from e
+
+    async def _handshake(self) -> None:
         self._ws = await websockets.connect(self._url, max_size=2**22, ping_interval=20)
         hello = json.loads(await self._ws.recv())
         self.ha_version = hello.get("ha_version", "")
@@ -56,7 +66,8 @@ class HAConnection:
 
     async def close(self) -> None:
         if self._ws is not None:
-            await self._ws.close()
+            with contextlib.suppress(WebSocketException, OSError, TimeoutError):
+                await self._ws.close()
         if self._reader is not None:
             self._reader.cancel()
 
@@ -66,7 +77,7 @@ class HAConnection:
 
     async def _read(self) -> None:
         try:
-            async for raw in self._ws:
+            async for raw in self._iter():
                 msg = json.loads(raw)
                 if msg.get("type") == "result":
                     fut = self._pending.pop(msg["id"], None)
@@ -87,6 +98,19 @@ class HAConnection:
                     fut.set_exception(ConnectionError("connection closed"))
             self._pending.clear()
 
+    async def _iter(self):
+        try:
+            async for raw in self._ws:
+                yield raw
+        except ConnectionClosed:
+            return
+
+    async def _send(self, payload: dict[str, Any]) -> None:
+        try:
+            await self._ws.send(json.dumps(payload))
+        except ConnectionClosed as e:
+            raise ConnectionError("connection to Home Assistant closed") from e
+
     def _next(self) -> int:
         self._id += 1
         return self._id
@@ -95,9 +119,14 @@ class HAConnection:
         msg_id = self._next()
         fut = asyncio.get_running_loop().create_future()
         self._pending[msg_id] = fut
-        await self._ws.send(json.dumps({"id": msg_id, "type": msg_type, **data}))
-        return await asyncio.wait_for(fut, 10)
+        try:
+            await self._send({"id": msg_id, "type": msg_type, **data})
+            return await asyncio.wait_for(fut, 10)
+        finally:
+            self._pending.pop(msg_id, None)
+            if not fut.done():
+                fut.cancel()
 
     async def send(self, msg_type: str, **data: Any) -> None:
         """Fire and forget (frames)."""
-        await self._ws.send(json.dumps({"id": self._next(), "type": msg_type, **data}))
+        await self._send({"id": self._next(), "type": msg_type, **data})
