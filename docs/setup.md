@@ -113,8 +113,17 @@ light.
 mrl-client run -v
 ```
 
-Play something. Within a second the enrolled lights start following the music. About two
-seconds after it stops, or when you press Ctrl+C, every light goes back to exactly how it was.
+Play something. Within a second the enrolled lights start following the music.
+
+The lights stay under music control for as long as the client runs, including pauses between
+songs and quiet moments in games: during silence they rest at their minimum brightness instead
+of flipping back to normal. To hand a light back, turn its **Follow music** switch off in Home
+Assistant (it is restored immediately and rejoins when you turn it back on), or stop the client
+with Ctrl+C to restore every light.
+
+Because **Follow music** is an ordinary switch, automations can decide when lights react: for
+example turn it off when a game starts, or only turn it on in the evening. If you prefer lights
+to go back by themselves when the music stops, use `--stop-after-silence 30` (seconds).
 
 `-v` prints a meter once a second:
 
@@ -129,7 +138,8 @@ Other options:
 | `mrl-client devices` | List output devices that can be captured |
 | `--device NAME` | Listen to a specific output (any part of its name) instead of the default |
 | `--dry` | Analyse only; don't connect to Home Assistant |
-| `--silence 0.003` | Audio level below which the music counts as stopped |
+| `--silence 0.003` | Audio level below which the audio counts as silent |
+| `--stop-after-silence SECONDS` | Hand the lights back after this much silence (default: never, while the client runs) |
 | `--fps 20` | Frames per second sent to Home Assistant (1–30) |
 
 Audio capture by platform:
@@ -148,8 +158,9 @@ Audio capture by platform:
 | `doesn't know the music_reactive commands yet` | Home Assistant is still starting (the client waits and retries), or the integration isn't installed or loaded: check **Settings → Devices & services** |
 | `Unauthorized` / `admin required` | The token's user isn't an administrator |
 | `Cannot reach Home Assistant` | Wrong URL, HA restarting, or a firewall in between. The client keeps retrying every 5 s |
+| Lights flip back to normal between songs | You're running with `--stop-after-silence`; drop it, or raise the value |
 | `driving none` | No light is enrolled, or every enrolled light has **Follow music** off |
-| Meter stays at 0 / always `silent` | Wrong output captured: check `mrl-client devices` and use `--device`. On macOS, set up a loopback driver |
+| Meter stays at 0 / always `sending (quiet)` | Wrong output captured: check `mrl-client devices` and use `--device`. On macOS, set up a loopback driver |
 | Light lags the music | Use HA's local address. Tuya Wi-Fi lights add 0.3 s or more on their own; lowering *Maximum updates per second* can help on a weak signal |
 | Light flashes but doesn't feel in time | Set **Brightness follows** to *Bass* (the default for new lights) |
 | A Tuya light uses `generic` | Its Tuya Local device config has no music mode, or *Use the light's music mode* is off in the light's settings |

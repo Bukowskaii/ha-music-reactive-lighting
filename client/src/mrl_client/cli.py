@@ -13,7 +13,6 @@ from . import __version__, config
 from .capture import Capture, list_outputs
 from .ha import AuthError, CommandError, HAConnection
 
-SILENCE_HOLD = 2.0  # seconds of silence before the session stops and lights are restored
 RETRY = 5.0
 NOT_LOADED_RETRY = 10.0
 
@@ -46,11 +45,16 @@ class Runner:
         self.capture = Capture(args.device, args.silence)
         self.conn: HAConnection | None = None
         self.session: int | None = None
-        self.yielded = False  # another client took over; wait for the music to stop first
+        self.yielded = False  # another client took over; stay out of its way
         self.frames = 0
 
     def sounding(self) -> bool:
-        return time.monotonic() - self.capture.latest.last_sound < SILENCE_HOLD
+        return time.monotonic() - self.capture.latest.last_sound < 2.0
+
+    def stopped_by_silence(self) -> bool:
+        """Only with --stop-after-silence: has it been quiet long enough to hand the lights back?"""
+        hold = self.args.stop_after_silence
+        return hold > 0 and time.monotonic() - self.capture.latest.last_sound >= hold
 
     async def ensure_connected(self) -> bool:
         if self.conn is not None and not self.conn.closed:
@@ -73,14 +77,14 @@ class Runner:
         result = await self.conn.call("music_reactive/start", client_name=self.args.name)
         self.session = result["session_id"]
         lights = ", ".join(result["lights"]) or "none (enrol lights in the integration)"
-        print(f"Music started: driving {lights}")
+        print(f"Session started: driving {lights}")
 
     async def stop(self) -> None:
         if self.session is not None and self.conn is not None and not self.conn.closed:
             with contextlib.suppress(CommandError, ConnectionError, TimeoutError, OSError):
                 await self.conn.call("music_reactive/stop", session_id=self.session)
         if self.session is not None:
-            print("Music stopped: lights restored")
+            print("Session ended: lights restored")
         self.session = None
 
     def check_ended(self) -> None:
@@ -90,13 +94,12 @@ class Runner:
                 print(f"Session ended by Home Assistant ({reason})")
                 self.session = None
                 if reason == "replaced":
-                    print("Another client took over; waiting for the music to stop")
+                    print("Another client took over; restart this one to take the lights back")
                     self.yielded = True
 
     async def tick(self) -> None:
         self.check_ended()
-        sounding = self.sounding()
-        if not sounding:
+        if self.stopped_by_silence():
             self.yielded = False
             if self.session is not None:
                 await self.stop()
@@ -126,7 +129,10 @@ class Runner:
         f = latest.features
         if f is None:
             return
-        state = "sending" if self.session is not None else ("silent" if not self.sounding() else "idle")
+        if self.session is None:
+            state = "waiting for sound" if self.stopped_by_silence() else "idle"
+        else:
+            state = "sending" if self.sounding() else "sending (quiet)"
         print(
             f"[{_bar(f.intensity)}] whole {f.intensity:.2f}  [{_bar(f.bass)}] bass {f.bass:.2f}  "
             f"freq {f.freq:.2f}  "
@@ -200,6 +206,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--device", help="output device to listen to (part of its name); default: system default")
     p.add_argument("--fps", type=float, default=20, help="frames per second sent to HA (default 20)")
     p.add_argument("--silence", type=float, default=0.003, help="RMS below which audio counts as silence")
+    p.add_argument(
+        "--stop-after-silence",
+        type=float,
+        default=0,
+        metavar="SECONDS",
+        help="hand the lights back after this long without sound (default 0: keep them until "
+        "the client stops or Follow music is turned off in HA)",
+    )
     p.add_argument("--name", default="mrl-client", help="client name shown in HA logs")
     p.add_argument("--dry", action="store_true", help="analyse only; do not connect to Home Assistant")
     p.add_argument("-v", "--verbose", action="store_true", help="print a level meter once a second")

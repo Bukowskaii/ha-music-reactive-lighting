@@ -45,8 +45,10 @@ copy it (it is shown only once). The token must belong to an **administrator**. 
 your system keyring, or in a config file readable only by you if there is no keyring. Use Home
 Assistant's local address for the lowest delay.
 
-Play some music. The lights start following it within a second, and go back to exactly how they
-were about 2 seconds after the music stops, when you stop the client, or if it disconnects.
+Play some music and the lights follow it within a second. While the client runs, the lights stay
+in music mode through pauses between songs (they rest at their minimum brightness). They go back
+to exactly how they were when you turn a light's **Follow music** switch off, stop the client, or
+if it disconnects.
 
 | Platform | Audio capture |
 |---|---|

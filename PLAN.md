@@ -42,8 +42,11 @@ owns the lights. **No cloud, no new network port, no device keys outside HA.**
    - `whole`: the whole-spectrum analyser ("algorithm D"): per-band adaptive level + onset
      flux + 20 s section energy, instant attack, ~130 ms release.
    Floor, ceiling and beat boost are configurable per light.
-7. **When a session ends**, whether the client stops, goes silent or disconnects, every light
-   returns to the state it was in before the session.
+7. **When a session ends**, whether the client stops or disconnects, or a light's
+   *Follow music* switch is turned off, every affected light returns to the state it was in
+   before the session. Silence alone does **not** end a session (decision 2026-12-06: ending on
+   2 s of silence flipped lights between music and normal at every song gap and in games);
+   `--stop-after-silence` opts back into that.
 8. **License: MIT.**
 
 ## 3. Device facts this design depends on (Tuya fan-light, measured)
@@ -141,9 +144,9 @@ Prototype and comparison plots: `research/` (§13).
 `music_reactive/start {client_name}` → `{session_id, lights:[…], fps:20}`
 `music_reactive/frame {session_id, t, i, h, b}` (no reply; fire-and-forget)
 `music_reactive/stop {session_id}`
-Server-side: if no frame arrives for 5 s, the session ends and lights are restored. Silence
-detection on the client: after 2 s below the RMS floor, the client stops sending, which leads
-to the restore.
+Server-side: if no frame arrives for 5 s, the session ends and lights are restored. The client
+keeps sending through silence (lights rest at their floor); only with `--stop-after-silence N`
+does it stop the session after N s below the RMS floor.
 
 ## 10. Phased build
 
@@ -187,4 +190,5 @@ system output), silence threshold.
 | Fan update mode | jump (DP 27 mode 0) | fade mode smooths away beats (measured) |
 | Spotify Audio Analysis | not used | closed to new apps since 2024-11-27 |
 | Default brightness source | bass only | live test 2026-12-06: whole-mix intensity "flashes but doesn't feel alongside the music"; bass felt right |
+| Silence | keeps the session; lights rest at the floor | ending on 2 s of silence flipped lights at every song gap and in games (user, 2026-12-06) |
 | Restore when DP 51 is unknown | white only, from cached brightness/temp | probing DP 51 changes the light (§3) |
