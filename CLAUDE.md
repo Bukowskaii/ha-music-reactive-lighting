@@ -19,4 +19,6 @@
   (M=0), ≤10/s. See PLAN.md §3 for the measured device facts.
 
 ## Checks before proposing a commit
-`ruff check .`, `ruff format --check .`, `pytest`.
+`ruff check .`, `ruff format --check .`, `pytest tests` (HA harness: Linux only, run it in
+Docker on Windows, `--cpus=2`) and `pytest -p no:homeassistant client/tests` (HA's plugin blocks
+the sockets the client tests need).

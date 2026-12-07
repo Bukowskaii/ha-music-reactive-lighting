@@ -89,7 +89,9 @@ with the path in use as an attribute).
 
 ```
 ruff check . && ruff format --check .
-pytest          # needs pytest-homeassistant-custom-component (Linux/macOS; use Docker on Windows)
+pytest tests                          # integration: needs pytest-homeassistant-custom-component
+                                      # (Linux/macOS; use Docker on Windows)
+pytest -p no:homeassistant client/tests   # client
 ```
 
 ## License

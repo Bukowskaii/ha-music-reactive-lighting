@@ -9,5 +9,5 @@ ignore = ["RUF012"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["tests", "client/tests"]
+testpaths = ["tests"]
 pythonpath = [".", "client/src"]

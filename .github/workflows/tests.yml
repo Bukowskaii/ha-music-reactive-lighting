@@ -18,4 +18,6 @@ jobs:
       - run: pip install -r requirements-test.txt numpy websockets
       - run: ruff check .
       - run: ruff format --check .
-      - run: pytest -q
+      - run: pytest -q tests
+      # HA's test plugin blocks sockets, which the client's connection tests need
+      - run: pytest -q -p no:homeassistant client/tests
