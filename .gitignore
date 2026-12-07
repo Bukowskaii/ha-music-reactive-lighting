@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.env
+*.local
+# research captures (audio clips, camera frames) stay local
+research/data/
+*.npy
+*.wav
+ellipse.json
+tune_*.log
