@@ -11,7 +11,7 @@ from homeassistant.helpers.typing import ConfigType
 from . import websocket
 from .const import DOMAIN
 
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.SELECT, Platform.SWITCH]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.LIGHT, Platform.SELECT, Platform.SWITCH]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 

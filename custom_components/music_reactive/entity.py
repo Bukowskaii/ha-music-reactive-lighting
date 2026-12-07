@@ -31,4 +31,7 @@ class MusicReactiveEntity(Entity):
         self.async_write_ha_state()
 
     def _set_option(self, key: str, value) -> None:
-        self.hass.config_entries.async_update_entry(self._entry, options={**self._entry.options, key: value})
+        self._set_options({key: value})
+
+    def _set_options(self, values: dict) -> None:
+        self.hass.config_entries.async_update_entry(self._entry, options={**self._entry.options, **values})

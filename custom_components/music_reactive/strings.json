@@ -10,7 +10,8 @@
       }
     },
     "abort": {
-      "already_configured": "This light is already enrolled."
+      "already_configured": "This light is already enrolled.",
+      "own_light": "That is one of this integration's own Music colour lights; pick a real light."
     }
   },
   "options": {
@@ -39,7 +40,7 @@
           "max_rate": "0 = automatic: 10 for the music-mode fast path, 2 for other lights. Lower it if the light lags or the network struggles.",
           "music_mode": "Turn off to drive a Tuya light through ordinary light commands instead.",
           "source": "Whole mix: everything in the song (vocals, synths, drums). Bass: only the low end, so the light pulses with the kick drum and bass line.",
-          "color": "Used in static mode: the light keeps this colour and only its brightness follows the music."
+          "color": "Used in static mode: the light keeps this colour and only its brightness follows the music. The Music colour control on the device page has a colour wheel for the same setting."
         }
       }
     },
@@ -88,6 +89,11 @@
     "switch": {
       "enabled": {
         "name": "Follow music"
+      }
+    },
+    "light": {
+      "colour": {
+        "name": "Music colour"
       }
     }
   }

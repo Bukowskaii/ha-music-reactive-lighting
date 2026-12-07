@@ -67,7 +67,7 @@ Open the light's entry under **Devices & services â†’ Music Reactive Lighting â†
 |---|---|---|
 | Brightness follows | Bass | **Bass**: pulses with the kick drum and bass line. **Whole mix**: follows everything (vocals, synths, drums) |
 | Colour mode | Scroll | **Scroll**: colour moves slowly round the wheel. **Frequency**: colour follows the music, bass red â†’ treble violet. **Static**: one colour you pick, only brightness moves |
-| Static colour | pink | Colour wheel picker, used in static mode |
+| Static colour | pink | Used in static mode; also settable with the colour wheel of the **Music colour** control |
 | Scroll period | 60 s | One trip round the wheel in scroll mode |
 | Minimum / maximum brightness | 15 % / 100 % | Brightness range used while music plays |
 | Saturation | 100 % | Lower for pastel colours |
@@ -77,6 +77,8 @@ Open the light's entry under **Devices & services â†’ Music Reactive Lighting â†
 | Enabled | on | Whether this light takes part |
 
 Each enrolled light also gets entities you can put on a dashboard or use in automations:
+**Music colour** (a light-style control with a colour wheel: picking a colour switches to static
+mode, its brightness slider sets the maximum brightness, and on/off is Follow music),
 **Follow music** (switch), **Colour mode** and **Brightness follows** (selects), and **Music session active** (binary sensor,
 with the path in use as an attribute).
 

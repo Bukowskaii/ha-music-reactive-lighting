@@ -7,6 +7,7 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
 from .const import (
@@ -69,6 +70,8 @@ class MusicReactiveConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             entity_id = user_input[CONF_LIGHT]
+            if entity_id in self._own_lights():
+                return self.async_abort(reason="own_light")
             await self.async_set_unique_id(entity_id)
             self._abort_if_unique_id_configured()
             state = self.hass.states.get(entity_id)
@@ -83,11 +86,18 @@ class MusicReactiveConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_LIGHT): selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="light")
+                        selector.EntitySelectorConfig(domain="light", exclude_entities=self._own_lights())
                     )
                 }
             ),
         )
+
+    def _own_lights(self) -> list[str]:
+        """Our own Music colour lights must not be enrolled (they would drive themselves)."""
+        registry = er.async_get(self.hass)
+        return [
+            e.entity_id for e in registry.entities.values() if e.platform == DOMAIN and e.domain == "light"
+        ]
 
     @staticmethod
     @callback

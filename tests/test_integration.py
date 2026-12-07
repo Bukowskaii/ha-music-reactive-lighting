@@ -16,6 +16,8 @@ LIGHT = "light.desk"
 
 @pytest.fixture
 async def light(hass: HomeAssistant):
+    # load HA's light component first, so it doesn't replace the fake services below
+    assert await async_setup_component(hass, "light", {})
     hass.states.async_set(
         LIGHT, "on", {"supported_color_modes": ["hs"], "brightness": 100, "friendly_name": "Desk"}
     )
@@ -192,6 +194,7 @@ async def test_restore_waits_for_in_flight_command(hass, hass_ws_client):
         attrs["brightness"] = call.data.get("brightness")
         hass.states.async_set(LIGHT, "on", attrs)
 
+    assert await async_setup_component(hass, "light", {})
     hass.services.async_register("light", "turn_on", slow_turn_on)
     await _setup(hass)
     ws = await hass_ws_client(hass)
@@ -204,3 +207,24 @@ async def test_restore_waits_for_in_flight_command(hass, hass_ws_client):
     await asyncio.sleep(0.5)
     await hass.async_block_till_done()
     assert order == [255, 100]
+
+
+async def test_music_colour_light_sets_static_colour(hass):
+    # no mocked light services here: the real light services must reach our entity
+    hass.states.async_set(LIGHT, "on", {"supported_color_modes": ["hs"]})
+    entry = await _setup(hass)
+    colour = "light.music_reactive_desk_music_colour"
+    assert hass.states.get(colour).state == "on"
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": colour, "hs_color": [240, 100], "brightness": 128}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert entry.options["mode"] == "static"
+    assert entry.options["color"] == [0, 0, 255]
+    assert entry.options["max_brightness"] == 50
+    state = hass.states.get(colour)
+    assert state.attributes["hs_color"] == (240.0, 100.0)
+    await hass.services.async_call("light", "turn_off", {"entity_id": colour}, blocking=True)
+    await hass.async_block_till_done()
+    assert entry.options["enabled"] is False
+    assert hass.states.get("switch.music_reactive_desk_follow_music").state == "off"
