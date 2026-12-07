@@ -24,6 +24,9 @@ from .colour import Colour, tuya_music_data
 
 _LOGGER = logging.getLogger(__name__)
 
+# Longest wait for an in-flight command before restoring anyway.
+STOP_GRACE = 10.0
+
 _COLOUR_MODES = {
     ColorMode.HS,
     ColorMode.XY,
@@ -48,6 +51,7 @@ class Driver:
         self._started: asyncio.Task | None = None
         self._stopped = False
         self._stop_task: asyncio.Task | None = None
+        self._halt = asyncio.Event()
 
     def start(self) -> None:
         """Capture the light's state and begin sending, in the background."""
@@ -68,10 +72,12 @@ class Driver:
     async def _send_loop(self) -> None:
         interval = 1.0 / self.rate
         loop = asyncio.get_running_loop()
-        while True:
+        while not self._stopped:
             await self._wake.wait()
             self._wake.clear()
             colour, self._latest = self._latest, None
+            if self._stopped:
+                break
             if colour is None:
                 continue
             started = loop.time()
@@ -79,7 +85,11 @@ class Driver:
                 await self.async_send(colour)
             except Exception:
                 _LOGGER.debug("Send to %s failed", self.entity_id, exc_info=True)
-            await asyncio.sleep(max(0.0, interval - (loop.time() - started)))
+            if self._stopped:
+                break
+            # wait out the rate limit, but wake at once if the light is being stopped
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._halt.wait(), max(0.0, interval - (loop.time() - started)))
 
     def stop(self) -> asyncio.Task:
         """Stop sending and restore the light (once; later calls return the same task)."""
@@ -92,9 +102,16 @@ class Driver:
         if self._started is not None:
             await self._started
         if self._sender is not None:
-            self._sender.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._sender
+            # Let a command that is already on its way finish first: cancelling it would not
+            # stop HA from delivering it, and it could then land after the restore.
+            self._halt.set()
+            self._wake.set()
+            try:
+                await asyncio.wait_for(asyncio.shield(self._sender), STOP_GRACE)
+            except TimeoutError:
+                self._sender.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._sender
         try:
             await self.async_restore()
         except Exception:

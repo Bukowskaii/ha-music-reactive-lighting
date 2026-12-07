@@ -89,6 +89,12 @@ class Session:
             driver.update(compute(entry.options, frame, wall, env))
 
     @callback
+    def reconcile(self) -> None:
+        """Apply a settings change now (e.g. Follow music switched off) instead of at the next frame."""
+        if not self._ended:
+            self._reconcile()
+
+    @callback
     def _reconcile(self) -> list[ConfigEntry]:
         """Start drivers for newly enabled lights and stop ones that were disabled."""
         wanted = [

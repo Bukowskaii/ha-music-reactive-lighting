@@ -152,3 +152,54 @@ async def test_new_session_replaces_old(hass, light, hass_ws_client):
     await ws2.receive_json()
     msg = await ws1.receive_json()
     assert msg["type"] == "event" and msg["event"] == {"ended": "replaced"}
+
+
+async def test_follow_music_off_restores_at_once(hass, light, hass_ws_client):
+    on, _ = light
+    entry = await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await ws.send_json({"id": 2, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+    for _ in range(20):
+        await asyncio.sleep(0.01)
+        await hass.async_block_till_done()
+        if on:
+            break
+    assert on[-1].data["brightness"] == 255
+
+    # no further frames: switching Follow music off must still restore the light
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": "switch.music_reactive_desk_follow_music"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert entry.options["enabled"] is False
+    assert on[-1].data["brightness"] == 100
+    assert hass.states.get("binary_sensor.music_reactive_desk_music_session_active").state == "off"
+
+
+async def test_restore_waits_for_in_flight_command(hass, hass_ws_client):
+    """A slow light: the restore must land after the last music command, never before it."""
+    hass.states.async_set(LIGHT, "on", {"supported_color_modes": ["hs"], "brightness": 100})
+    order: list[int] = []
+
+    async def slow_turn_on(call: ServiceCall) -> None:
+        if call.data.get("brightness") != 100:
+            await asyncio.sleep(0.3)
+        order.append(call.data.get("brightness"))
+        attrs = dict(hass.states.get(LIGHT).attributes)
+        attrs["brightness"] = call.data.get("brightness")
+        hass.states.async_set(LIGHT, "on", attrs)
+
+    hass.services.async_register("light", "turn_on", slow_turn_on)
+    await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await ws.send_json({"id": 2, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+    await asyncio.sleep(0.05)  # the music command is now in flight
+    await ws.send_json({"id": 3, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await asyncio.sleep(0.5)
+    await hass.async_block_till_done()
+    assert order == [255, 100]
