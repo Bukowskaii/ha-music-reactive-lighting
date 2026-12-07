@@ -1,0 +1,90 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add a music reactive light",
+        "description": "Pick a light to follow the music from the desktop client. Tuya lights managed by Tuya Local that have a music mode get a fast path (up to 10 updates a second); any other light is updated about twice a second.",
+        "data": {
+          "light": "Light"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This light is already enrolled."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Music settings",
+        "data": {
+          "mode": "Colour mode",
+          "cycle": "Scroll period",
+          "min_brightness": "Minimum brightness",
+          "max_brightness": "Maximum brightness",
+          "saturation": "Saturation",
+          "beat_boost": "Beat boost",
+          "max_rate": "Maximum updates per second",
+          "music_mode": "Use the light's music mode when available",
+          "enabled": "Enabled",
+          "source": "Brightness follows"
+        },
+        "data_description": {
+          "mode": "Scroll: the colour moves slowly round the wheel. Frequency: the colour follows the music, bass red through treble violet.",
+          "cycle": "Seconds for one trip round the colour wheel in scroll mode.",
+          "min_brightness": "Brightness during the quietest parts while music plays.",
+          "max_brightness": "Brightness at the loudest moments.",
+          "beat_boost": "Extra brightness on each detected beat, fading over a quarter second. The analysis already follows hits, so start at 0.",
+          "max_rate": "0 = automatic: 10 for the music-mode fast path, 2 for other lights. Lower it if the light lags or the network struggles.",
+          "music_mode": "Turn off to drive a Tuya light through ordinary light commands instead.",
+          "source": "Whole mix: everything in the song (vocals, synths, drums). Bass: only the low end, so the light pulses with the kick drum and bass line."
+        }
+      }
+    },
+    "error": {
+      "max_below_min": "Maximum brightness must be at least the minimum."
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "scroll": "Scroll",
+        "frequency": "Frequency"
+      }
+    },
+    "source": {
+      "options": {
+        "whole": "Whole mix",
+        "bass": "Bass"
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "active": {
+        "name": "Music session active"
+      }
+    },
+    "select": {
+      "mode": {
+        "name": "Colour mode",
+        "state": {
+          "scroll": "Scroll",
+          "frequency": "Frequency"
+        }
+      },
+      "source": {
+        "name": "Brightness follows",
+        "state": {
+          "whole": "Whole mix",
+          "bass": "Bass"
+        }
+      }
+    },
+    "switch": {
+      "enabled": {
+        "name": "Follow music"
+      }
+    }
+  }
+}
