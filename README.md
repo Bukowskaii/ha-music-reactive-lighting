@@ -98,6 +98,10 @@ pytest tests                          # integration: needs pytest-homeassistant-
 pytest -p no:homeassistant client/tests   # client
 ```
 
+## Support
+
+If this project is useful to you, you can [leave a tip on Ko-fi](https://ko-fi.com/bukowskaii).
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
