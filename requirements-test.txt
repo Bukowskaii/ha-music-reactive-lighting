@@ -1,2 +1,4 @@
 pytest-homeassistant-custom-component
 ruff
+# 10.x dropped recover_adapter, which the HA test plugin still patches; unpin once it catches up
+habluetooth==7.2.2
