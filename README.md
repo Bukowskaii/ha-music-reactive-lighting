@@ -1,6 +1,15 @@
+<div align="center">
+
 # Music Reactive Lighting for Home Assistant
 
 **Make Home Assistant lights react to the music playing on your computer, locally, with no cloud.**
+
+[![Ko-Fi](https://img.shields.io/badge/Ko--fi-F16061?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/bukowskaii)
+[![Tests](https://img.shields.io/github/actions/workflow/status/Bukowskaii/ha-music-reactive-lighting/tests.yml?branch=main&style=for-the-badge&logo=github&label=Tests)](https://github.com/Bukowskaii/ha-music-reactive-lighting/actions/workflows/tests.yml)
+[![HACS](https://img.shields.io/badge/HACS-Custom-41BDF5?style=for-the-badge&logo=homeassistantcommunitystore&logoColor=white)](#1-the-integration)
+[![License](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
+
+</div>
 
 A small client on your desktop listens to system audio and boils it down to an intensity and
 colour about 20 times a second. A Home Assistant custom integration turns those frames into light
@@ -97,10 +106,6 @@ pytest tests                          # integration: needs pytest-homeassistant-
                                       # (Linux/macOS; use Docker on Windows)
 pytest -p no:homeassistant client/tests   # client
 ```
-
-## Support
-
-If this project is useful to you, you can [leave a tip on Ko-fi](https://ko-fi.com/bukowskaii).
 
 ## License
 
