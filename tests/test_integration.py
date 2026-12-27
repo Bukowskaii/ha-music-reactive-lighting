@@ -4,11 +4,12 @@ import asyncio
 
 import pytest
 from homeassistant import config_entries
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import Context, HomeAssistant, ServiceCall
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.music_reactive import drivers
 from custom_components.music_reactive.const import DEFAULT_OPTIONS, DOMAIN
 
 LIGHT = "light.desk"
@@ -207,6 +208,200 @@ async def test_restore_waits_for_in_flight_command(hass, hass_ws_client):
     await asyncio.sleep(0.5)
     await hass.async_block_till_done()
     assert order == [255, 100]
+
+
+async def _slow_light(hass) -> None:
+    """A light whose music commands take 0.3 s to land."""
+
+    async def slow_turn_on(call: ServiceCall) -> None:
+        if call.data.get("brightness") != 100:
+            await asyncio.sleep(0.3)
+        attrs = dict(hass.states.get(LIGHT).attributes)
+        attrs["brightness"] = call.data.get("brightness")
+        hass.states.async_set(LIGHT, "on", attrs)
+
+    assert await async_setup_component(hass, "light", {})
+    hass.states.async_set(LIGHT, "on", {"supported_color_modes": ["hs"], "brightness": 100})
+    hass.services.async_register("light", "turn_on", slow_turn_on)
+
+
+async def test_quick_reconnect_keeps_the_original_state(hass, hass_ws_client):
+    """A new session must not record the old session's music colour as the state to restore."""
+    await _slow_light(hass)
+    await _setup(hass)
+    ws1 = await hass_ws_client(hass)
+    ws2 = await hass_ws_client(hass)
+    await ws1.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws1.receive_json()
+    await ws1.send_json({"id": 2, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+    await asyncio.sleep(0.4)
+    assert hass.states.get(LIGHT).attributes["brightness"] == 255
+    await ws1.send_json({"id": 3, "type": "music_reactive/frame", "session_id": 1, "i": 0.9})
+    await asyncio.sleep(0.2)  # a second music command is now in flight
+
+    await ws2.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws2.receive_json()
+    await ws2.send_json({"id": 2, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+    await asyncio.sleep(1.0)
+    await ws2.send_json({"id": 3, "type": "music_reactive/stop", "session_id": 1})
+    await ws2.receive_json()
+    await asyncio.sleep(0.5)
+    await hass.async_block_till_done()
+    assert hass.states.get(LIGHT).attributes["brightness"] == 100
+
+
+async def test_follow_music_off_and_on_keeps_the_original_state(hass, hass_ws_client):
+    await _slow_light(hass)
+    await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await ws.send_json({"id": 2, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+    await asyncio.sleep(0.4)
+    await ws.send_json({"id": 3, "type": "music_reactive/frame", "session_id": 1, "i": 0.9})
+    await asyncio.sleep(0.2)
+    switch = {"entity_id": "switch.music_reactive_desk_follow_music"}
+    await hass.services.async_call("switch", "turn_off", switch, blocking=True)
+    await hass.services.async_call("switch", "turn_on", switch, blocking=True)
+    await asyncio.sleep(1.0)
+    await ws.send_json({"id": 4, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await asyncio.sleep(0.5)
+    await hass.async_block_till_done()
+    assert hass.states.get(LIGHT).attributes["brightness"] == 100
+
+
+async def _late_light(hass) -> None:
+    """A light behind a hub: commands return at once, HA sees the result 0.4 s later."""
+
+    async def turn_on(call: ServiceCall) -> None:
+        attrs = {**hass.states.get(LIGHT).attributes, "brightness": call.data.get("brightness")}
+        asyncio.get_running_loop().call_later(0.4, hass.states.async_set, LIGHT, "on", attrs)
+
+    assert await async_setup_component(hass, "light", {})
+    hass.states.async_set(LIGHT, "on", {"supported_color_modes": ["hs"], "brightness": 100})
+    hass.services.async_register("light", "turn_on", turn_on)
+
+
+@pytest.mark.parametrize("toggles", [1, 2])
+async def test_late_reports_do_not_replace_the_original_state(hass, hass_ws_client, toggles):
+    await _late_light(hass)
+    await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await ws.send_json({"id": 2, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+    await asyncio.sleep(0.6)
+    assert hass.states.get(LIGHT).attributes["brightness"] == 255
+    switch = {"entity_id": "switch.music_reactive_desk_follow_music"}
+    for _ in range(toggles):
+        await hass.services.async_call("switch", "turn_off", switch, blocking=True)
+        await hass.services.async_call("switch", "turn_on", switch, blocking=True)
+    await ws.send_json({"id": 3, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+    await asyncio.sleep(0.6)
+    await ws.send_json({"id": 4, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await asyncio.sleep(0.6)
+    assert hass.states.get(LIGHT).attributes["brightness"] == 100
+
+
+@pytest.mark.parametrize("cause", ["ignored", "offline", "user"])
+async def test_restore_is_checked_and_sent_again(hass, hass_ws_client, monkeypatch, cause):
+    monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.2)
+    lost = 0
+
+    async def turn_on(call: ServiceCall) -> None:
+        nonlocal lost
+        if call.data.get("brightness") == 100 and not lost:
+            lost += 1  # the light never acts on the first restore
+            return
+        attrs = {**hass.states.get(LIGHT).attributes, "brightness": call.data.get("brightness")}
+        hass.states.async_set(LIGHT, "on", attrs)
+
+    assert await async_setup_component(hass, "light", {})
+    normal = {"supported_color_modes": ["hs"], "brightness": 100}
+    hass.states.async_set(LIGHT, "on", normal)
+    hass.services.async_register("light", "turn_on", turn_on)
+    await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await ws.send_json({"id": 2, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+    await asyncio.sleep(0.1)
+    music = hass.states.get(LIGHT).attributes
+    assert music["brightness"] == 255
+    await ws.send_json({"id": 3, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await asyncio.sleep(0.05)
+    assert lost == 1
+    if cause == "offline":
+        hass.states.async_set(LIGHT, "unavailable")
+        await asyncio.sleep(0.5)
+        hass.states.async_set(LIGHT, "on", music)
+    elif cause == "user":
+        hass.states.async_set(LIGHT, "on", {**normal, "brightness": 30}, context=Context(user_id="someone"))
+    await asyncio.sleep(0.7)
+    assert hass.states.get(LIGHT).attributes["brightness"] == (30 if cause == "user" else 100)
+
+
+async def test_light_turned_off_between_sessions_stays_off(hass, light, hass_ws_client):
+    on, off = light
+    await _setup(hass)
+    ws = await hass_ws_client(hass)
+    for start in (1, 4):
+        await ws.send_json({"id": start, "type": "music_reactive/start"})
+        await ws.receive_json()
+        frame = {"type": "music_reactive/frame", "session_id": start, "i": 1.0}
+        await ws.send_json({"id": start + 1, **frame})
+        await asyncio.sleep(0.1)
+        await ws.send_json({"id": start + 2, "type": "music_reactive/stop", "session_id": start})
+        await ws.receive_json()
+        await hass.async_block_till_done()
+        if start == 1:
+            assert on[-1].data["brightness"] == 100
+            assert not off
+            hass.states.async_set(LIGHT, "off", {"supported_color_modes": ["hs"]})  # the user
+    assert off
+
+
+async def test_nothing_is_sent_while_the_light_is_unavailable(hass, light, hass_ws_client):
+    on, _ = light
+    await _setup(hass)
+    normal = hass.states.get(LIGHT)
+    ws = await hass_ws_client(hass)
+    msg_id = 1
+
+    async def frames(count: int) -> None:
+        nonlocal msg_id
+        for _ in range(count):
+            msg_id += 1
+            await ws.send_json({"id": msg_id, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+            await asyncio.sleep(0.05)
+
+    # offline before the session even starts: nothing to capture yet
+    hass.states.async_set(LIGHT, "unavailable")
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await frames(12)
+    assert not on
+
+    hass.states.async_set(LIGHT, "on", normal.attributes)
+    await frames(30)
+    assert on
+    # drops out mid-session
+    hass.states.async_set(LIGHT, "unavailable")
+    await asyncio.sleep(0.05)
+    sent = len(on)
+    await frames(12)
+    assert len(on) == sent
+    # comes back: driving resumes, and the end still restores the original state
+    hass.states.async_set(LIGHT, "on", normal.attributes)
+    await frames(12)
+    assert len(on) > sent
+    await ws.send_json({"id": msg_id + 1, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await hass.async_block_till_done()
+    assert on[-1].data["brightness"] == 100
 
 
 async def test_music_colour_light_sets_static_colour(hass):

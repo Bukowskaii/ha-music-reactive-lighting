@@ -33,6 +33,11 @@ _LOGGER = logging.getLogger(__name__)
 SIGNAL_SESSION_CHANGED = f"{DOMAIN}_session_changed"
 
 
+def _stopped_drivers(hass: HomeAssistant) -> dict[str, Driver]:
+    """The last stopped driver of each light, by config entry id. Outlives its session."""
+    return hass.data[DOMAIN].setdefault("stopped", {})
+
+
 def make_driver(hass: HomeAssistant, entry: ConfigEntry) -> Driver:
     """Pick the fastest driver this light supports."""
     entity_id = entry.data[CONF_LIGHT]
@@ -117,7 +122,7 @@ class Session:
                     driver.rate,
                 )
                 self.drivers[entry.entry_id] = driver
-                driver.start()
+                driver.start(previous=_stopped_drivers(self.hass).pop(entry.entry_id, None))
                 changed = True
         if changed:
             async_dispatcher_send(self.hass, SIGNAL_SESSION_CHANGED)
@@ -129,6 +134,7 @@ class Session:
         driver = self.drivers.pop(entry_id, None)
         if driver is not None:
             driver.stop()
+            _stopped_drivers(self.hass)[entry_id] = driver
             async_dispatcher_send(self.hass, SIGNAL_SESSION_CHANGED)
 
     @callback
