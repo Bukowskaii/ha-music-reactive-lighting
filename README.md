@@ -6,6 +6,7 @@
 
 [![Ko-Fi](https://img.shields.io/badge/Ko--fi-F16061?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/bukowskaii)
 [![Tests](https://img.shields.io/github/actions/workflow/status/Bukowskaii/ha-music-reactive-lighting/tests.yml?branch=main&style=for-the-badge&logo=github&label=Tests)](https://github.com/Bukowskaii/ha-music-reactive-lighting/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/Bukowskaii/ha-music-reactive-lighting?style=for-the-badge&logo=github&label=Release)](https://github.com/Bukowskaii/ha-music-reactive-lighting/releases/latest)
 [![HACS](https://img.shields.io/badge/HACS-Custom-41BDF5?style=for-the-badge&logo=homeassistantcommunitystore&logoColor=white)](#1-the-integration)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
 
