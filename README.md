@@ -14,7 +14,7 @@
 
 A small client on your desktop listens to system audio and boils it down to an intensity and
 colour about 20 times a second. A Home Assistant custom integration turns those frames into light
-commands. It works with any light in Home Assistant, at about 2 updates per second by default.
+commands. It works with any light in Home Assistant, at up to 5 updates per second by default.
 
 > Status: **0.2.0, early.** Tested against IKEA lights over Matter and HA's test harness.
 > See [PLAN.md](PLAN.md) for the design.
@@ -80,7 +80,7 @@ Open the light's entry under **Devices & services â†’ Music Reactive Lighting â†
 | Minimum / maximum brightness | 15 % / 100 % | Brightness range used while music plays |
 | Saturation | 100 % | Lower for pastel colours |
 | Beat boost | 0 % | Extra flash on each detected beat (the analysis already follows hits) |
-| Maximum updates per second | 0 (auto) | Auto = 2. Raise it (up to 10) if your light keeps up |
+| Maximum updates per second | 0 (auto) | Auto = 5; you can set 1 to 10. When updates are at most about a third of a second apart, each one shows the loudest moment since the last, which catches most beats; otherwise it shows the average. Updates slow down by themselves when commands take long or fail, or the light drops offline |
 | Enabled | on | Whether this light takes part |
 
 Each enrolled light also gets entities you can put on a dashboard or use in automations:

@@ -12,7 +12,8 @@ connects desktop audio to this light:
 
 - Spotify's beat-level Audio Analysis API was closed to new apps on 2024-11-27.
 - LedFx, SignalRGB and OpenRGB don't speak Tuya; Hue Sync and Govee only drive their own brands.
-- Home Assistant light services manage roughly 1–2 updates/s on a Tuya light, too slow for beats.
+- Home Assistant light commands reach the fan at up to 10/s, but it fades between them, which smears
+  beats (camera test, 2026-12-29).
 
 Measured on 2026-12-06: the fan accepts Tuya `music_data` (DP 27) **locally**, follows it in
 "jump" mode at up to **8 changes/s**, with about **0.3 s** end-to-end delay, most of it the fan's Wi-Fi.
@@ -25,7 +26,7 @@ owns the lights. **No cloud, no new network port, no device keys outside HA.**
 1. **Distributed through the Home Assistant Marketplace** (built into HA since 2026.11; HACS-based
    catalog) as a community integration. It must work on every install type, including HA Container.
 2. **Lights:** any HA `light` entity, driven only through HA's public light actions
-   (`light.turn_on`), at 2 updates/s by default; the user can set 1–10 per light. The integration
+   (`light.turn_on`), at up to 5 updates/s by default; the user can set 1–10 per light. The integration
    never uses another integration's internals (decision 2026-12-29, §13).
 3. **Client, v1:** a **cross-platform Python CLI** (`pip install`). Windows WASAPI loopback first;
    Linux via the PulseAudio/PipeWire monitor source; macOS needs a loopback driver
@@ -76,7 +77,7 @@ Nothing shipped depends on these since 0.2.0. They are kept for a possible futur
 │  loopback capture        │ ──────────────► │  websocket cmd: music_reactive/frame      │
 │  Analyzer D → frame      │   ~20 frames/s  │  SessionManager (per client, per light)   │
 │  {i, hue_f, beat, t}     │ ◄────────────── │   └─ GenericLightDriver → light.turn_on   │
-└──────────────────────────┘   acks/config   │        (2/s by default, at most 10/s)     │
+└──────────────────────────┘   acks/config   │        (5/s by default, at most 10/s)     │
                                              │  entities: mode, floor, punch, cycle,     │
                                              │            enabled, session active        │
                                              └───────────────────────────────────────────┘
@@ -108,10 +109,14 @@ Nothing shipped depends on these since 0.2.0. They are kept for a possible futur
 2. Prior light state is captured at session start and restored at session end (timeout 5 s
    with no frames). What is captured is the light's HA state, and only values that were actually
    read are put back; nothing is guessed.
-3. Streamed updates within a session: no more than 2/s per light by default, and never more than
+3. Streamed updates within a session: no more than 5/s per light by default, and never more than
    10/s whatever the user sets. A restore, or the start of a new session, is sent in addition.
 4. The client holds no device keys and talks only to HA.
 5. With no session active, the integration sends nothing to any light.
+6. Never more than one streamed command in flight per light. After a slow (≥0.5 s) or failed
+   command the light rests for twice the previous interval, up to 4 s; it recovers gradually. A light that drops offline gets half the
+   rate for the rest of the session. Lights whose integration doesn't wait for the device (Tuya Local)
+   show only failures and dropouts, not lag.
 
 ## 7. Tech stack
 
@@ -182,6 +187,8 @@ system output), silence threshold.
 |---|---|---|
 | Light scope | every HA light through `light.turn_on` | broad appeal; public API only |
 | Tuya fast path | removed in 0.2.0 | HACS review 2026-12-29: it drove tuya_local's private connection, which any Tuya Local release can break; may return through a public action (§11) |
+| Default rate | 5/s (was 2/s) | camera test 2026-12-29: at 2/s none of three lights (Hue, IKEA, Tuya) showed the beat; Hue takes about 0.2 s per command, so more doesn't help it |
+| Brightness of an update | loudest since the last one; the average if that was over 0.35 s ago | 219 bass hits of recorded music: at 5/s loudest shows 96 % of them, newest 75 %; at 2/s none shows hits, and the average follows the swells best |
 | Client | cross-platform CLI | simplest to build and package; tray app later |
 | License | MIT | HACS norm, maximum adoption |
 | Transport | HA websocket API + long-lived token | no new port, reuses HA auth |

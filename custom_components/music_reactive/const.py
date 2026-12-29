@@ -41,7 +41,7 @@ DEFAULT_OPTIONS = {
 }
 
 # Updates per second when OPT_MAX_RATE is 0 (auto).
-AUTO_RATE_GENERIC = 2
+AUTO_RATE_GENERIC = 5
 MAX_RATE_LIMIT = 10
 
 # A session ends (and lights are restored) after this long without a frame.

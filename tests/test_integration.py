@@ -191,6 +191,20 @@ async def test_follow_music_off_restores_at_once(hass, light, hass_ws_client):
     assert hass.states.get("binary_sensor.music_reactive_desk_music_session_active").state == "off"
 
 
+async def test_rate_setting_applies_during_a_session(hass, light, hass_ws_client):
+    entry = await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await ws.send_json({"id": 2, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+    await asyncio.sleep(0.05)
+    sensor = "binary_sensor.music_reactive_desk_music_session_active"
+    assert hass.states.get(sensor).attributes["max_updates_per_second"] == 5
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "max_rate": 1})
+    await hass.async_block_till_done()
+    assert hass.states.get(sensor).attributes["max_updates_per_second"] == 1
+
+
 async def test_restore_waits_for_in_flight_command(hass, hass_ws_client):
     """A slow light: the restore must land after the last music command, never before it."""
     hass.states.async_set(LIGHT, "on", {"supported_color_modes": ["hs"], "brightness": 100})

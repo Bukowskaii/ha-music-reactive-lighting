@@ -7,6 +7,7 @@ import contextlib
 import logging
 import math
 import time
+from dataclasses import replace
 from typing import Any
 
 from homeassistant.components.light import (
@@ -21,7 +22,8 @@ from homeassistant.components.light import (
 )
 from homeassistant.components.light import DOMAIN as LIGHT_DOMAIN
 from homeassistant.const import ATTR_ENTITY_ID, SERVICE_TURN_ON, STATE_ON, STATE_UNAVAILABLE
-from homeassistant.core import HomeAssistant, State
+from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.state import async_reproduce_state
 
 from .colour import Colour
@@ -30,6 +32,16 @@ _LOGGER = logging.getLogger(__name__)
 
 # Longest wait for an in-flight command before restoring anyway.
 STOP_GRACE = 10.0
+# Pacing: a light that struggles gets more time, so commands never pile up on it or its network.
+# A command that takes this long (or fails) means it is struggling; most take 0.02 to 0.2 s.
+SLOW_COMMAND = 0.5
+# Then the time between updates grows by this factor, up to MAX_INTERVAL seconds...
+BACKOFF = 2.0
+MAX_INTERVAL = 4.0
+# ...and shrinks by this factor with every command that goes through quickly.
+RECOVERY = 0.9
+# Up to this many seconds between updates (about 3 a second) single beats can be shown.
+BEAT_GAP = 0.35
 # How often to check whether an offline light is back before capturing its state.
 OFFLINE_POLL = 1.0
 # How long after a restore HA may still show the music colours. Lights behind a hub report
@@ -70,7 +82,7 @@ def _same_colour(now: tuple[float, float] | None, before: tuple[float, float] | 
 
 
 class Driver:
-    """Sends the most recent colour at most `rate` times a second (older ones are dropped)."""
+    """Sends colours at most `rate` times a second, and less often to a light that struggles."""
 
     kind = "base"
 
@@ -79,6 +91,11 @@ class Driver:
         self.entity_id = entity_id
         self.rate = rate
         self._latest: Colour | None = None
+        self._levels: list[float] = []  # brightness of every colour since the last update
+        self._interval = 1.0 / rate  # current time between updates
+        self._easier = 1.0  # grows each time the light drops out
+        self._dropped_out = False
+        self._unsub_state: CALLBACK_TYPE | None = None
         self._wake = asyncio.Event()
         self._sender: asyncio.Task | None = None
         self._started: asyncio.Task | None = None
@@ -90,6 +107,17 @@ class Driver:
         self._verify_task: asyncio.Task | None = None
         self._stop_task: asyncio.Task | None = None
         self._halt = asyncio.Event()
+
+    @property
+    def _fastest(self) -> float:
+        """The shortest time between updates. `rate` may change during a session."""
+        return min(self._easier / self.rate, MAX_INTERVAL)
+
+    @callback
+    def _state_changed(self, event: Event[EventStateChangedData]) -> None:
+        state = event.data["new_state"]
+        if state is None or state.state == STATE_UNAVAILABLE:
+            self._dropped_out = True
 
     @property
     def available(self) -> bool:
@@ -142,36 +170,75 @@ class Driver:
         self._previous = None
         await self.async_prepare()
         if not self._stopped:
+            self._unsub_state = async_track_state_change_event(
+                self.hass, [self.entity_id], self._state_changed
+            )
             self._sender = self.hass.async_create_background_task(
                 self._send_loop(), f"music_reactive sender {self.entity_id}"
             )
 
     def update(self, colour: Colour) -> None:
-        """Queue a colour; only the latest one is ever sent."""
+        """Queue a colour. The next update carries the newest one, at a brightness for them all."""
+        if self._sender is None:
+            self._levels.clear()  # still waiting for the light: what it missed is over
         self._latest = colour
+        self._levels.append(colour.brightness)
         self._wake.set()
 
+    def _take(self, gap: float) -> Colour | None:
+        """The colour to send now, `gap` seconds after the previous update.
+
+        Often enough to show beats: as bright as the loudest moment since then, or most beats
+        would fall between two updates. Less often: the average, which follows the music's swells.
+        """
+        colour, levels = self._latest, self._levels
+        self._latest, self._levels = None, []
+        if colour is None:
+            return None
+        level = max(levels) if gap <= BEAT_GAP else sum(levels) / len(levels)
+        return replace(colour, brightness=level)
+
     async def _send_loop(self) -> None:
-        interval = 1.0 / self.rate
         loop = asyncio.get_running_loop()
+        started = loop.time()
         while not self._stopped:
             await self._wake.wait()
             self._wake.clear()
-            colour, self._latest = self._latest, None
             if self._stopped:
                 break
-            if colour is None or not self.available:
+            colour = self._take(loop.time() - started)
+            if not self.available:
+                continue
+            if self._dropped_out:
+                # We may have been too much for it, so go easier for the rest of the session.
+                self._dropped_out = False
+                self._easier *= BACKOFF
+                self._interval = max(self._interval, self._fastest)
+                _LOGGER.info("%s dropped out; now at most %.1f updates/s", self.entity_id, 1 / self._fastest)
+            if colour is None:
                 continue
             started = loop.time()
+            failed = False
             try:
                 await self.async_send(colour)
             except Exception:
+                failed = True
                 _LOGGER.debug("Send to %s failed", self.entity_id, exc_info=True)
             if self._stopped:
                 break
+            pause = self._pace(loop.time() - started, failed)
             # wait out the rate limit, but wake at once if the light is being stopped
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._halt.wait(), max(0.0, interval - (loop.time() - started)))
+                await asyncio.wait_for(self._halt.wait(), pause)
+
+    def _pace(self, took: float, failed: bool) -> float:
+        """How long to wait after a command that took `took` seconds."""
+        if failed or took >= SLOW_COMMAND:
+            self._interval = min(self._interval * BACKOFF, MAX_INTERVAL)
+            _LOGGER.debug("%s is struggling; next update in %.1f s", self.entity_id, self._interval)
+            return self._interval  # counted from now, so the light gets a real rest
+        self._interval = max(self._interval * RECOVERY, self._fastest)
+        return max(0.0, self._interval - took)
 
     def stop(self) -> asyncio.Task:
         """Stop sending and restore the light (once; later calls return the same task)."""
@@ -182,6 +249,8 @@ class Driver:
     async def _async_stop(self) -> None:
         self._stopped = True
         self._halt.set()
+        if self._unsub_state is not None:
+            self._unsub_state()
         if self._started is not None:
             await self._started
         if self._sender is not None:
@@ -254,7 +323,7 @@ class Driver:
 
 
 class GenericLightDriver(Driver):
-    """Any HA light, through light.turn_on. Slow: most lights manage 1-2 updates a second."""
+    """Any HA light, through light.turn_on."""
 
     kind = "generic"
 

@@ -13,8 +13,12 @@ This walks through everything from a fresh install to lights following your musi
 ## 1. Get your lights into Home Assistant
 
 The integration drives lights that are **already in Home Assistant**. Any `light` entity works.
-Each one is driven through Home Assistant's ordinary light actions, about twice a second by default.
-If your light keeps up with more, raise **Maximum updates per second** in its settings (up to 10).
+Each one is driven through Home Assistant's ordinary light actions, up to 5 times a second by default.
+You can change that with **Maximum updates per second** in its settings (1 to 10).
+
+If commands start to take long or fail, or the light drops offline, updates slow down by themselves so
+they don't pile up. Some integrations (Tuya Local, for example) report a command as done before the light
+has acted on it, so a light that merely lags can't be noticed: lower the setting for that light.
 
 ## 2. Install the integration
 

@@ -38,8 +38,12 @@ def _stopped_drivers(hass: HomeAssistant) -> dict[str, Driver]:
 
 def make_driver(hass: HomeAssistant, entry: ConfigEntry) -> Driver:
     """Create the driver for an enrolled light."""
-    max_rate = option(entry.options, OPT_MAX_RATE)
-    return GenericLightDriver(hass, entry.data[CONF_LIGHT], max_rate or AUTO_RATE_GENERIC)
+    return GenericLightDriver(hass, entry.data[CONF_LIGHT], _rate(entry))
+
+
+def _rate(entry: ConfigEntry) -> float:
+    """The most updates a second this light may get."""
+    return option(entry.options, OPT_MAX_RATE) or AUTO_RATE_GENERIC
 
 
 class Session:
@@ -105,7 +109,11 @@ class Session:
             self.stop_light(entry_id)
         changed = False
         for entry in wanted:
-            if entry.entry_id not in self.drivers:
+            driver = self.drivers.get(entry.entry_id)
+            if driver is not None and driver.rate != _rate(entry):
+                driver.rate = _rate(entry)
+                changed = True
+            if driver is None:
                 driver = make_driver(self.hass, entry)
                 _LOGGER.debug(
                     "Session %s: %s via %s at %s/s",
