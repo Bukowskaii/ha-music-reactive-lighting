@@ -15,8 +15,9 @@
   manager, drivers, entities).
 - `client/`: the `mrl-client` CLI (audio capture, Analyzer D, websocket session).
 - `research/`: prototypes and measurement tools behind the design decisions; not shipped.
-- Tuya fast path: DP21=`music`, then DP 27 strings `M HHHH SSSS VVVV BBBB TTTT` in jump mode
-  (M=0), ≤10/s. See PLAN.md §3 for the measured device facts.
+- Lights are driven only through HA's light actions. Never reach into another integration's
+  objects, connection or `hass.data`; a Tuya fast path may return only through a public action
+  in a Tuya Local release (PLAN.md §11). PLAN.md §3 keeps the measured device facts.
 
 ## Checks before proposing a commit
 `ruff check .`, `ruff format --check .`, `pytest tests` (HA harness: Linux only, run it in

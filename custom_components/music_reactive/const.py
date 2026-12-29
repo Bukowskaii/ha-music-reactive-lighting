@@ -14,7 +14,6 @@ OPT_MAX_BRIGHTNESS = "max_brightness"
 OPT_SATURATION = "saturation"
 OPT_BEAT_BOOST = "beat_boost"
 OPT_MAX_RATE = "max_rate"
-OPT_MUSIC_MODE = "music_mode"
 OPT_SOURCE = "source"
 OPT_COLOR = "color"
 OPT_LAST_MODE = "last_mode"  # mode to return to when the Music colour control is turned off
@@ -39,11 +38,9 @@ DEFAULT_OPTIONS = {
     OPT_SATURATION: 100,
     OPT_BEAT_BOOST: 0,
     OPT_MAX_RATE: 0,
-    OPT_MUSIC_MODE: True,
 }
 
 # Updates per second when OPT_MAX_RATE is 0 (auto).
-AUTO_RATE_MUSIC = 10
 AUTO_RATE_GENERIC = 2
 MAX_RATE_LIMIT = 10
 

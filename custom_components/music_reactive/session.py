@@ -17,16 +17,14 @@ from homeassistant.helpers.event import async_track_time_interval
 from .colour import Frame, beat_envelope, compute, option
 from .const import (
     AUTO_RATE_GENERIC,
-    AUTO_RATE_MUSIC,
     CONF_LIGHT,
     DOMAIN,
     MAX_FRAMES_PER_SECOND,
     OPT_ENABLED,
     OPT_MAX_RATE,
-    OPT_MUSIC_MODE,
     SESSION_TIMEOUT,
 )
-from .drivers import Driver, GenericLightDriver, TuyaMusicDriver
+from .drivers import Driver, GenericLightDriver
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,14 +37,9 @@ def _stopped_drivers(hass: HomeAssistant) -> dict[str, Driver]:
 
 
 def make_driver(hass: HomeAssistant, entry: ConfigEntry) -> Driver:
-    """Pick the fastest driver this light supports."""
-    entity_id = entry.data[CONF_LIGHT]
+    """Create the driver for an enrolled light."""
     max_rate = option(entry.options, OPT_MAX_RATE)
-    if option(entry.options, OPT_MUSIC_MODE):
-        driver = TuyaMusicDriver.probe(hass, entity_id, max_rate or AUTO_RATE_MUSIC)
-        if driver is not None:
-            return driver
-    return GenericLightDriver(hass, entity_id, max_rate or AUTO_RATE_GENERIC)
+    return GenericLightDriver(hass, entry.data[CONF_LIGHT], max_rate or AUTO_RATE_GENERIC)
 
 
 class Session:

@@ -81,11 +81,3 @@ def compute(options: dict[str, Any], frame: Frame, now: float, beat_env: float) 
         saturation=saturation,
         brightness=lo + (hi - lo) * level,
     )
-
-
-def tuya_music_data(colour: Colour) -> str:
-    """Tuya music_data string: jump mode, H S V, white brightness and temp unused."""
-    hue = round(colour.hue) % 360
-    sat = round(colour.saturation * 1000)
-    val = round(colour.brightness * 1000)
-    return f"0{hue:04x}{sat:04x}{val:04x}{0:04x}{0:04x}"

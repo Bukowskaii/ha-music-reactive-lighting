@@ -2,8 +2,7 @@
 
 This walks through everything from a fresh install to lights following your music:
 
-1. [Get your lights into Home Assistant](#1-get-your-lights-into-home-assistant) (and, for the Tuya
-   fast path, the device's local key)
+1. [Get your lights into Home Assistant](#1-get-your-lights-into-home-assistant)
 2. [Install the integration](#2-install-the-integration) and enrol lights
 3. [Create an access token](#3-create-an-access-token-for-the-client) for the client
 4. [Install and log in the client](#4-install-the-client-and-log-in)
@@ -14,38 +13,8 @@ This walks through everything from a fresh install to lights following your musi
 ## 1. Get your lights into Home Assistant
 
 The integration drives lights that are **already in Home Assistant**. Any `light` entity works.
-Which path a light uses decides how quickly it can follow the music:
-
-| Your light | Path | Updates per second |
-|---|---|---|
-| Tuya light managed by [Tuya Local](https://github.com/make-all/tuya-local), whose device config has a music mode (`color_mode` with a `music` value, plus a `music_data` dp) | fast | up to 10 |
-| Anything else: Hue, Zigbee, WLED, Govee, the official Tuya integration, Tuya Local devices without music mode | generic | about 2 |
-
-You don't choose the path: the integration picks it per light. After a session starts, the
-light's **Music session active** sensor shows the path in its `path` attribute (`tuya_music` or
-`generic`).
-
-### The Tuya local key (fast path only)
-
-Tuya Local talks to the device directly on your network, so it needs the device's **local key**,
-a per-device secret that Tuya's cloud assigns when the device is paired in the Tuya / Smart Life
-app. Music Reactive Lighting never needs or sees this key: it reuses Tuya Local's connection.
-You only need the key once, when you add the device to Tuya Local.
-
-Ways to get it, easiest first:
-
-1. **Tuya Local's cloud-assisted setup.** When you add the device in Tuya Local, choose the
-   Smart Life login option and scan the QR code with the Smart Life app. Tuya Local fetches the
-   device ID and local key for you. See
-   [Tuya Local's README](https://github.com/make-all/tuya-local).
-2. **tinytuya wizard.** Create a free project on the
-   [Tuya IoT Platform](https://platform.tuya.com/), link your Smart Life account to it, then run
-   `python -m tinytuya wizard` and give it the project's Access ID and Secret. It writes every
-   device's ID and local key to `devices.json`. See the
-   [tinytuya setup notes](https://github.com/jasonacox/tinytuya#setup-wizard---getting-local-keys).
-
-Keep the local key private: anyone on your network with it can control the device. Re-pairing
-the device in the app gives it a new key, and Tuya Local then needs the new one.
+Each one is driven through Home Assistant's ordinary light actions, about twice a second by default.
+If your light keeps up with more, raise **Maximum updates per second** in its settings (up to 10).
 
 ## 2. Install the integration
 
@@ -161,7 +130,6 @@ Audio capture by platform:
 | Lights flip back to normal between songs | You're running with `--stop-after-silence`; drop it, or raise the value |
 | `driving none` | No light is enrolled, or every enrolled light has **Follow music** off |
 | Meter stays at 0 / always `sending (quiet)` | Wrong output captured: check `mrl-client devices` and use `--device`. On macOS, set up a loopback driver |
-| Light lags the music | Use HA's local address. Tuya Wi-Fi lights add 0.3 s or more on their own; lowering *Maximum updates per second* can help on a weak signal |
+| Light lags the music | Use HA's local address. Wi-Fi lights can add 0.3 s or more on their own; lowering *Maximum updates per second* can help on a weak signal |
 | Light flashes but doesn't feel in time | Set **Brightness follows** to *Bass* (the default for new lights) |
-| A Tuya light uses `generic` | Its Tuya Local device config has no music mode, or *Use the light's music mode* is off in the light's settings |
 | Windows: `mrl-client.exe` "Permission denied" or blocked | Some security policies block unsigned launchers. Run `python -m mrl_client` instead |

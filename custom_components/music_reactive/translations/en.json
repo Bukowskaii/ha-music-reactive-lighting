@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Add a music reactive light",
-        "description": "Pick a light to follow the music from the desktop client. Tuya lights managed by Tuya Local that have a music mode get a fast path (up to 10 updates a second); any other light is updated about twice a second.",
+        "description": "Pick a light to follow the music from the desktop client. It is updated about twice a second; you can change that in its settings.",
         "data": {
           "light": "Light"
         }
@@ -26,7 +26,6 @@
           "saturation": "Saturation",
           "beat_boost": "Beat boost",
           "max_rate": "Maximum updates per second",
-          "music_mode": "Use the light's music mode when available",
           "enabled": "Enabled",
           "source": "Brightness follows",
           "color": "Static colour"
@@ -37,8 +36,7 @@
           "min_brightness": "Brightness during the quietest parts while music plays.",
           "max_brightness": "Brightness at the loudest moments.",
           "beat_boost": "Extra brightness on each detected beat, fading over a quarter second. The analysis already follows hits, so start at 0.",
-          "max_rate": "0 = automatic: 10 for the music-mode fast path, 2 for other lights. Lower it if the light lags or the network struggles.",
-          "music_mode": "Turn off to drive a Tuya light through ordinary light commands instead.",
+          "max_rate": "0 = automatic (2). Raise it if your light keeps up; lower it if the light lags or the network struggles.",
           "source": "Whole mix: everything in the song (vocals, synths, drums). Bass: only the low end, so the light pulses with the kick drum and bass line.",
           "color": "Used in static mode: the light keeps this colour and only its brightness follows the music. The Music colour control on the device page has a colour wheel for the same setting."
         }

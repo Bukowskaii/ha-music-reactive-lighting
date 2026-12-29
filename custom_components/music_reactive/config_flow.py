@@ -24,7 +24,6 @@ from .const import (
     OPT_MAX_RATE,
     OPT_MIN_BRIGHTNESS,
     OPT_MODE,
-    OPT_MUSIC_MODE,
     OPT_SATURATION,
     OPT_SOURCE,
     SOURCES,
@@ -58,7 +57,6 @@ def options_schema(current: dict[str, Any]) -> vol.Schema:
             vol.Required(OPT_MAX_RATE, default=o[OPT_MAX_RATE]): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=0, max=MAX_RATE_LIMIT, step=1, mode="box")
             ),
-            vol.Required(OPT_MUSIC_MODE, default=o[OPT_MUSIC_MODE]): bool,
             vol.Required(OPT_ENABLED, default=o[OPT_ENABLED]): bool,
         }
     )

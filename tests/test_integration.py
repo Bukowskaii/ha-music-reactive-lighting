@@ -82,6 +82,15 @@ async def test_options_flow_validates_brightness(hass, light):
     assert hass.states.get("select.music_reactive_desk_colour_mode").state == "frequency"
 
 
+async def test_entry_from_0_1_0_still_loads_and_drops_the_music_mode_option(hass, light):
+    entry = await _setup(hass, {"music_mode": True})
+    assert entry.state is config_entries.ConfigEntryState.LOADED
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], DEFAULT_OPTIONS)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert "music_mode" not in entry.options
+
+
 async def test_session_drives_and_restores_light(hass, light, hass_ws_client):
     on, _off = light
     await _setup(hass, {"mode": "frequency", "min_brightness": 0})
@@ -342,6 +351,161 @@ async def test_restore_is_checked_and_sent_again(hass, hass_ws_client, monkeypat
         hass.states.async_set(LIGHT, "on", {**normal, "brightness": 30}, context=Context(user_id="someone"))
     await asyncio.sleep(0.7)
     assert hass.states.get(LIGHT).attributes["brightness"] == (30 if cause == "user" else 100)
+
+
+class _EffectLight:
+    """A light that behaves like Tuya Local's: an effect is a mode of its own, reported as hs.
+
+    A colour sent while an effect runs is stored but does not end the effect. Turning the effect
+    off goes to white, and an effect is ignored in a command that also changes the mode.
+    """
+
+    def __init__(self, hass: HomeAssistant, mode: str, on: bool = True) -> None:
+        self.hass = hass
+        self.mode, self.on, self.hs, self.brightness = mode, on, (10, 100), 255
+        self.calls: list[dict] = []
+        self.lose_effects = 0
+        self.lose_offs = 0
+        self.write()
+
+    async def setup(self) -> None:
+        assert await async_setup_component(self.hass, "light", {})
+        self.hass.services.async_register("light", "turn_on", self.turn_on)
+        self.hass.services.async_register("light", "turn_off", self.turn_off)
+
+    def write(self) -> None:
+        attrs = {"supported_color_modes": ["color_temp", "hs"], "effect_list": ["Scene", "Music", "off"]}
+        if self.on:
+            attrs["color_mode"] = "color_temp" if self.mode == "color_temp" else "hs"
+            attrs["effect"] = self.mode if self.mode in ("Scene", "Music") else "off"
+            attrs["hs_color"], attrs["brightness"] = self.hs, self.brightness
+        self.hass.states.async_set(LIGHT, "on" if self.on else "off", attrs)
+
+    async def turn_on(self, call: ServiceCall) -> None:
+        self.calls.append(dict(call.data))
+        effect = call.data.get("effect")
+        if effect in ("Scene", "Music") and self.lose_effects:
+            self.lose_effects -= 1
+            return
+        if effect == "off" and self.lose_offs:
+            self.lose_offs -= 1
+            return
+        self.on = True
+        self.brightness = call.data.get("brightness", self.brightness)
+        if "hs_color" in call.data:
+            self.hs = call.data["hs_color"]
+        if "hs_color" in call.data and self.mode == "color_temp":
+            self.mode = "hs"
+        elif effect == "off" and self.mode in ("Scene", "Music"):
+            self.mode = "color_temp"
+        elif effect not in (None, "off"):
+            self.mode = effect
+        self.write()
+
+    async def turn_off(self, call: ServiceCall) -> None:
+        self.on = False
+        self.write()
+
+
+async def _play(hass, ws, first_id: int, frames: int) -> None:
+    for n in range(frames):
+        await ws.send_json({"id": first_id + n, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+        await asyncio.sleep(0.05)
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("effect", ["Scene", "Music"])
+async def test_effect_ends_for_the_music_and_is_put_back(hass, hass_ws_client, monkeypatch, effect):
+    monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.2)
+    light = _EffectLight(hass, effect)
+    await light.setup()
+    await _setup(hass, {"max_rate": 10, "mode": "static", "color": [0, 0, 255]})
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await _play(hass, ws, 2, 10)
+    assert light.mode == "hs"
+    assert light.hs == (240.0, 100.0)
+    assert [c for c in light.calls if c.get("effect") == "off"] == [{"entity_id": LIGHT, "effect": "off"}]
+    light.lose_effects = 1  # the light misses the first restore
+    await ws.send_json({"id": 50, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await asyncio.sleep(0.5)
+    assert light.lose_effects == 0
+    assert light.mode == effect
+
+
+async def test_effect_is_ended_again_if_the_light_missed_it(hass, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(drivers, "EFFECT_RETRY", 0.2)
+    light = _EffectLight(hass, "Scene")
+    light.lose_offs = 1
+    await light.setup()
+    await _setup(hass, {"max_rate": 10})
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await _play(hass, ws, 2, 20)
+    assert light.mode == "hs"
+    assert light.calls.count({"entity_id": LIGHT, "effect": "off"}) == 2
+
+
+async def test_effect_of_a_light_that_was_off_ends_for_the_music(hass, hass_ws_client):
+    light = _EffectLight(hass, "Scene", on=False)
+    await light.setup()
+    await _setup(hass, {"max_rate": 10})
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await _play(hass, ws, 2, 12)
+    assert light.on and light.mode == "hs"
+    await ws.send_json({"id": 50, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await hass.async_block_till_done()
+    assert not light.on
+
+
+async def test_lost_restore_is_noticed_when_only_the_colour_differs(hass, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.2)
+    lost = 0
+
+    async def turn_on(call: ServiceCall) -> None:
+        nonlocal lost
+        if call.data["hs_color"] == (240, 100) and not lost:
+            lost += 1
+            return
+        attrs = {**hass.states.get(LIGHT).attributes, "hs_color": call.data["hs_color"]}
+        hass.states.async_set(LIGHT, "on", attrs)
+
+    assert await async_setup_component(hass, "light", {})
+    blue = {"supported_color_modes": ["hs"], "color_mode": "hs", "hs_color": (240, 100), "brightness": 255}
+    hass.states.async_set(LIGHT, "on", blue)
+    hass.services.async_register("light", "turn_on", turn_on)
+    await _setup(hass, {"mode": "static", "color": [255, 0, 0]})
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await _play(hass, ws, 2, 2)
+    assert hass.states.get(LIGHT).attributes["hs_color"] == (0.0, 100.0)
+    await ws.send_json({"id": 50, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await asyncio.sleep(0.5)
+    assert lost == 1
+    assert hass.states.get(LIGHT).attributes["hs_color"] == (240, 100)
+
+
+@pytest.mark.parametrize(
+    ("now", "before", "same"),
+    [
+        ((359, 100), (1, 100), True),  # round the wheel
+        ((200, 2), (20, 3), True),  # both nearly white
+        ((0, 100), (240, 100), False),
+        ((120, 100), (120, 60), False),
+        (None, (120, 60), False),
+        ((120, 60), None, True),  # nothing was captured, so nothing to compare
+    ],
+)
+def test_same_colour(now, before, same):
+    assert drivers._same_colour(now, before) is same
 
 
 async def test_light_turned_off_between_sessions_stays_off(hass, light, hass_ws_client):

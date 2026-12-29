@@ -1,10 +1,4 @@
-from custom_components.music_reactive.colour import (
-    Colour,
-    Frame,
-    beat_envelope,
-    compute,
-    tuya_music_data,
-)
+from custom_components.music_reactive.colour import Frame, beat_envelope, compute
 from custom_components.music_reactive.const import DEFAULT_OPTIONS
 
 
@@ -37,12 +31,6 @@ def test_beat_envelope_decays():
     assert beat_envelope(1.0, None) == 0.0
     assert beat_envelope(1.0, 1.0) == 1.0
     assert beat_envelope(1.5, 1.0) == 0.0
-
-
-def test_tuya_music_data_format():
-    s = tuya_music_data(Colour(hue=359.6, saturation=1.0, brightness=0.15))
-    assert s == "0" + "0000" + "03e8" + "0096" + "0000" + "0000"
-    assert len(s) == 21
 
 
 def test_bass_source_uses_low_end_and_falls_back_for_old_clients():
