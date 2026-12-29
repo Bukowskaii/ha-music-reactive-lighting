@@ -8,7 +8,7 @@ This walks through everything from a fresh install to lights following your musi
 4. [Install and log in the client](#4-install-the-client-and-log-in)
 5. [Run it](#5-run-it)
 
-[Troubleshooting](#troubleshooting) is at the end.
+[Upgrading from 0.1.0](#upgrading-from-010) and [Troubleshooting](#troubleshooting) are at the end.
 
 ## 1. Get your lights into Home Assistant
 
@@ -128,6 +128,17 @@ Audio capture by platform:
 | Windows | nothing: the default output is captured through WASAPI loopback |
 | Linux | nothing on PulseAudio or PipeWire: the output's monitor source is used |
 | macOS | install a loopback driver such as [BlackHole](https://github.com/ExistentialAudio/BlackHole), route output through it, and pick it with `--device` |
+
+## Upgrading from 0.1.0
+
+Your lights and settings are kept, but three things change:
+
+- **More updates:** lights on automatic now get up to 5 updates a second instead of 2. To go back, set
+  **Maximum updates per second** to 2.
+- **Tuya lights** no longer use their music mode. They follow the music through Home Assistant's ordinary
+  light actions like every other light, and the setting *Use the light's music mode when available* is
+  gone.
+- **Lights that are off stay off.** 0.1.0 turned them on for the music.
 
 ## Troubleshooting
 
