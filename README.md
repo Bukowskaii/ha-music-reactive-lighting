@@ -91,8 +91,8 @@ Each enrolled light also gets entities you can put on a dashboard or use in auto
 **Music colour** (a light-style control with a colour wheel: picking a colour switches to static
 mode; on = static mode, off = back to the previous mode; its brightness slider sets the maximum
 brightness),
-**Follow music** (switch), **Colour mode** and **Brightness follows** (selects), and **Music session active** (binary sensor,
-with the update rate as an attribute).
+**Follow music** (switch), **Colour mode** and **Brightness follows** (selects), and **Music session active** (binary sensor;
+its `max_updates_per_second` attribute is the maximum you set, not the slower rate a struggling light gets).
 
 ## Security
 
