@@ -58,6 +58,10 @@ in music mode through pauses between songs (they rest at their minimum brightnes
 to exactly how they were when you turn a light's **Follow music** switch off, stop the client, or
 if it disconnects.
 
+Music never turns a light on. A light that is off joins a few seconds after you turn it on, and one
+you turn off while the music plays stays off, so it is not put back. A group counts as on while any of its lights is on,
+and then the music lights all of them.
+
 | Platform | Audio capture |
 |---|---|
 | Windows | works out of the box (WASAPI loopback of the default output) |

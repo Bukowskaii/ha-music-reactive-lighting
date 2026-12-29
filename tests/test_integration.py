@@ -6,6 +6,11 @@ import pytest
 from homeassistant import config_entries
 from homeassistant.core import Context, HomeAssistant, ServiceCall
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import floor_registry as fr
+from homeassistant.helpers import label_registry as lr
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -463,21 +468,6 @@ async def test_effect_is_ended_again_if_the_light_missed_it(hass, hass_ws_client
     assert light.calls.count({"entity_id": LIGHT, "effect": "off"}) == 2
 
 
-async def test_effect_of_a_light_that_was_off_ends_for_the_music(hass, hass_ws_client):
-    light = _EffectLight(hass, "Scene", on=False)
-    await light.setup()
-    await _setup(hass, {"max_rate": 10})
-    ws = await hass_ws_client(hass)
-    await ws.send_json({"id": 1, "type": "music_reactive/start"})
-    await ws.receive_json()
-    await _play(hass, ws, 2, 12)
-    assert light.on and light.mode == "hs"
-    await ws.send_json({"id": 50, "type": "music_reactive/stop", "session_id": 1})
-    await ws.receive_json()
-    await hass.async_block_till_done()
-    assert not light.on
-
-
 async def test_lost_restore_is_noticed_when_only_the_colour_differs(hass, hass_ws_client, monkeypatch):
     monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.2)
     lost = 0
@@ -537,12 +527,363 @@ async def test_light_turned_off_between_sessions_stays_off(hass, light, hass_ws_
         await hass.async_block_till_done()
         if start == 1:
             assert on[-1].data["brightness"] == 100
-            assert not off
+            sent = len(on)
             hass.states.async_set(LIGHT, "off", {"supported_color_modes": ["hs"]})  # the user
-    assert off
+    assert len(on) == sent
+    assert not off
 
 
-async def test_nothing_is_sent_while_the_light_is_unavailable(hass, light, hass_ws_client):
+class _LateLight:
+    """A light behind a hub: HA shows what it does `delay` seconds later.
+
+    Commands to turn it on take `slow` seconds to reach it; a new command ends a running fade.
+    """
+
+    def __init__(self, hass: HomeAssistant, on: bool = True, delay: float = 0.0) -> None:
+        self.hass, self.on, self.brightness, self.delay = hass, on, 100, delay
+        self.ignore_off = False
+        self.slow = 0.0
+        self.fade: asyncio.TimerHandle | None = None
+        self.commands = 0
+
+    async def setup(self) -> None:
+        assert await async_setup_component(self.hass, "light", {})
+        self.hass.services.async_register("light", "turn_on", self.turn_on)
+        self.hass.services.async_register("light", "turn_off", self.turn_off)
+        self.report(self.on, self.brightness)
+
+    def report(self, on: bool, brightness: int) -> None:
+        attrs = {"supported_color_modes": ["hs"]} | ({"brightness": brightness} if on else {})
+        self.hass.states.async_set(LIGHT, "on" if on else "off", attrs)
+
+    def _changed(self) -> None:
+        asyncio.get_running_loop().call_later(self.delay, self.report, self.on, self.brightness)
+
+    async def turn_on(self, call: ServiceCall) -> None:
+        if call.data.get("brightness_pct") == 0:
+            return await self.turn_off(call)
+        self.commands += 1
+        await asyncio.sleep(self.slow)
+        if self.fade:
+            self.fade.cancel()
+        self.on, self.brightness = True, call.data.get("brightness", self.brightness)
+        self._changed()
+
+    async def turn_off(self, call: ServiceCall) -> None:
+        if not self.ignore_off:
+            self.fade = self.hass.loop.call_later(call.data.get("transition", 0), self._off)
+
+    def _off(self) -> None:
+        self.on = False
+        self._changed()
+
+
+def _register(hass: HomeAssistant) -> dict[str, dict]:
+    """Put the light in a room with a floor and labels. Returns targets that include the light."""
+    floor = fr.async_get(hass).async_create("Upstairs")
+    labels = [lr.async_get(hass).async_create(name).label_id for name in ("Entity", "Device", "Area")]
+    area = ar.async_get(hass).async_create("Office", floor_id=floor.floor_id, labels={labels[2]})
+    owner = MockConfigEntry(domain="test")
+    owner.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=owner.entry_id, identifiers={("test", "1")}
+    )
+    dr.async_get(hass).async_update_device(device.id, area_id=area.id, labels={labels[1]})
+    entity = er.async_get(hass).async_get_or_create(
+        "light", "test", "1", suggested_object_id="desk", device_id=device.id
+    )
+    assert entity.entity_id == LIGHT
+    er.async_get(hass).async_update_entity(LIGHT, labels={labels[0]})
+    hass.states.async_set("group.all", "on", {"entity_id": ["group.office", "group.all"]})
+    hass.states.async_set("group.office", "on", {"entity_id": [LIGHT, "light.other"]})
+    return {
+        "entity": {"entity_id": LIGHT},
+        "entities": {"entity_id": ["light.other", LIGHT]},
+        "comma list": {"entity_id": f"light.other, {LIGHT}"},
+        "all": {"entity_id": "all"},
+        "group": {"entity_id": "group.office"},
+        "nested group": {"entity_id": ["group.all"]},
+        "device": {"device_id": device.id},
+        "area": {"area_id": [area.id]},
+        "floor": {"floor_id": floor.floor_id},
+        "entity label": {"label_id": labels[0]},
+        "device label": {"label_id": [labels[1]]},
+        "area label": {"label_id": labels[2]},
+    }
+
+
+async def test_which_calls_are_for_the_light(hass):
+    driver = drivers.GenericLightDriver(hass, LIGHT, 5)
+    assert not driver._is_target({"area_id": "office"})  # not registered: only its name reaches it
+    targets = _register(hass)
+    for name, target in targets.items():
+        assert driver._is_target(target), name
+    other = ar.async_get(hass).async_create("Bedroom")
+    for target in ({}, {"entity_id": f"{LIGHT}_2"}, {"area_id": other.id}, {"entity_id": None}):
+        assert not driver._is_target(target), target
+    # its own area counts, not its device's
+    er.async_get(hass).async_update_entity(LIGHT, area_id=other.id, name="Desk")
+    assert driver._is_target({"area_id": other.id})
+    assert not driver._is_target(targets["area"])
+    # HA leaves hidden lights out unless they are named
+    er.async_get(hass).async_update_entity(LIGHT, hidden_by=er.RegistryEntryHider.USER)
+    assert not driver._is_target({"area_id": other.id})
+    assert driver._is_target(targets["entity"])
+
+
+async def _start(hass, ws) -> None:
+    await _setup(hass, {"max_rate": 10})
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+
+
+async def _stop(hass, ws, msg_id: int) -> None:
+    await ws.send_json({"id": msg_id, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await hass.async_block_till_done()
+
+
+async def test_music_does_not_turn_a_light_on(hass, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(drivers, "ON_POLL", 0.05)
+    monkeypatch.setattr(drivers, "ON_SETTLE", 0.2)
+    light = _LateLight(hass, on=False)
+    await light.setup()
+    ws = await hass_ws_client(hass)
+    await _start(hass, ws)
+    await _play(hass, ws, 2, 10)
+    assert not light.commands
+    # someone turns it on: it joins, once it has shown its new look
+    light.on, light.brightness = True, 40
+    light.report(True, 100)
+    hass.loop.call_later(0.1, light.report, True, 40)
+    await _play(hass, ws, 20, 12)
+    assert light.brightness == 255
+    await _stop(hass, ws, 50)
+    assert light.on and light.brightness == 40
+
+
+async def test_light_that_stays_off_is_never_touched(hass, hass_ws_client):
+    light = _LateLight(hass, on=False)
+    await light.setup()
+    ws = await hass_ws_client(hass)
+    await _start(hass, ws)
+    await _play(hass, ws, 2, 6)
+    await _stop(hass, ws, 50)
+    assert not light.on and not light.commands
+
+
+@pytest.mark.parametrize("target", ["entity", "area", "group", "zero brightness"])
+@pytest.mark.parametrize("then", ["ends at once", "ends later", "comes on again"])
+async def test_light_turned_off_during_the_music_stays_off(hass, hass_ws_client, target, then):
+    zero = target == "zero brightness"
+    service, target = "turn_on" if zero else "turn_off", _register(hass)["entity" if zero else target]
+    if zero:
+        target = {**target, "brightness_pct": 0}
+    light = _LateLight(hass, delay=0.5)
+    await light.setup()
+    ws = await hass_ws_client(hass)
+    await _start(hass, ws)
+    await _play(hass, ws, 2, 16)
+    assert hass.states.get(LIGHT).attributes["brightness"] == 255
+    await hass.services.async_call("light", service, target, blocking=True)
+    sent = light.commands
+    if then != "ends at once":
+        await _play(hass, ws, 20, 16)
+        assert hass.states.get(LIGHT).state == "off"
+    if then == "comes on again":
+        await hass.services.async_call("light", "turn_on", {"entity_id": LIGHT}, blocking=True)
+        await _play(hass, ws, 40, 20)
+        assert light.commands > sent + 1
+    await _stop(hass, ws, 80)
+    await asyncio.sleep(0.6)
+    if then == "comes on again":
+        assert light.on and light.brightness == 100
+    else:
+        assert not light.on
+        assert light.commands == sent
+
+
+async def test_music_goes_on_if_the_light_did_not_turn_off(hass, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(drivers, "OFF_SETTLE", 0.3)
+    light = _LateLight(hass)
+    light.ignore_off = True
+    await light.setup()
+    ws = await hass_ws_client(hass)
+    await _start(hass, ws)
+    await _play(hass, ws, 2, 4)
+    await hass.services.async_call("light", "turn_off", {"entity_id": LIGHT}, blocking=True)
+    sent = light.commands
+    await _play(hass, ws, 20, 4)
+    assert light.commands == sent
+    await _play(hass, ws, 30, 10)
+    assert light.commands > sent
+    await _stop(hass, ws, 50)
+    assert light.brightness == 100
+
+
+async def _started(hass, hass_ws_client, **kwargs):
+    light = _LateLight(hass, **kwargs)
+    await light.setup()
+    ws = await hass_ws_client(hass)
+    await _start(hass, ws)
+    return light, ws
+
+
+@pytest.mark.parametrize("on_again", [False, True])
+async def test_turning_off_wins_from_a_command_on_its_way(hass, hass_ws_client, on_again):
+    light, ws = await _started(hass, hass_ws_client)
+    light.slow = 0.3
+    await ws.send_json({"id": 2, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+    await asyncio.sleep(0.1)
+    assert light.commands == 1
+    await hass.services.async_call("light", "turn_off", {"entity_id": LIGHT}, blocking=True)
+    await asyncio.sleep(0.05)
+    assert not light.on
+    if on_again:
+        await hass.services.async_call("light", "turn_on", {"entity_id": LIGHT}, blocking=True)
+    await asyncio.sleep(0.4)
+    assert light.on is on_again
+    await _stop(hass, ws, 50)
+
+
+async def test_turning_off_wins_while_the_music_plays_on(hass, hass_ws_client):
+    light, ws = await _started(hass, hass_ws_client, delay=0.3)
+    await _play(hass, ws, 2, 12)
+    light.slow = 0.4
+    await _play(hass, ws, 20, 6)
+    assert light.commands
+    fade = {"entity_id": LIGHT, "transition": 0.1}
+    await hass.services.async_call("light", "turn_off", fade, blocking=True)
+    sent = light.commands
+    await _play(hass, ws, 30, 40)
+    assert not light.on
+    assert light.commands == sent
+    await _stop(hass, ws, 90)
+    assert not light.on
+
+
+async def test_turning_off_wins_from_a_restore_on_its_way(hass, hass_ws_client):
+    light, ws = await _started(hass, hass_ws_client)
+    await _play(hass, ws, 2, 4)
+    light.slow = 0.3
+    await ws.send_json({"id": 50, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await asyncio.sleep(0.1)
+    await hass.services.async_call("light", "turn_off", {"entity_id": LIGHT}, blocking=True)
+    await asyncio.sleep(0.5)
+    assert not light.on
+
+
+async def test_an_old_off_report_does_not_bring_the_music_back(hass, hass_ws_client):
+    """Off, on and off again in quick succession, while HA is still hearing about the first."""
+    light, ws = await _started(hass, hass_ws_client, delay=0.5)
+    await _play(hass, ws, 2, 14)
+    for n, service in enumerate(("turn_off", "turn_on", "turn_off")):
+        await hass.services.async_call("light", service, {"entity_id": LIGHT}, blocking=True)
+        await _play(hass, ws, 20 + 10 * n, 4)
+    await _play(hass, ws, 60, 24)
+    assert not light.on
+
+
+@pytest.mark.parametrize("how", ["wall switch", "new brightness"])
+async def test_a_new_look_after_the_music_is_not_overwritten(hass, hass_ws_client, monkeypatch, how):
+    monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.05)
+    light, ws = await _started(hass, hass_ws_client)
+    await _play(hass, ws, 2, 4)
+    await _stop(hass, ws, 20)
+    await asyncio.sleep(0.3)  # the restore has been checked
+    assert light.brightness == 100
+    if how == "wall switch":
+        light.report(False, 0)
+        light.brightness = 40
+        light.report(True, 40)
+    else:
+        turn_on = {"entity_id": LIGHT, "brightness": 40}
+        await hass.services.async_call("light", "turn_on", turn_on, blocking=True)
+    await hass.async_block_till_done()
+    await ws.send_json({"id": 21, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await ws.send_json({"id": 22, "type": "music_reactive/frame", "session_id": 21, "i": 1.0})
+    await asyncio.sleep(0.1)
+    assert light.brightness == 255
+    await ws.send_json({"id": 23, "type": "music_reactive/stop", "session_id": 21})
+    await ws.receive_json()
+    await hass.async_block_till_done()
+    assert light.brightness == 40
+
+
+@pytest.mark.parametrize("stop", [False, True])
+async def test_a_long_fade_to_off_is_not_interrupted(hass, hass_ws_client, monkeypatch, stop):
+    monkeypatch.setattr(drivers, "OFF_SETTLE", 0.2)
+    monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.1)
+    light, ws = await _started(hass, hass_ws_client)
+    await _play(hass, ws, 2, 4)
+    fade = {"entity_id": LIGHT, "transition": 1}
+    await hass.services.async_call("light", "turn_off", fade, blocking=True)
+    sent = light.commands
+    await _play(hass, ws, 20, 8)
+    if stop:
+        await _stop(hass, ws, 50)
+        await asyncio.sleep(0.8)
+    else:
+        await _play(hass, ws, 40, 16)
+    assert not light.on
+    assert light.commands == sent
+
+
+async def test_a_light_turned_on_after_the_music_keeps_its_new_look(hass, hass_ws_client):
+    light, ws = await _started(hass, hass_ws_client)
+    await _play(hass, ws, 2, 4)
+    await hass.services.async_call("light", "turn_off", {"entity_id": LIGHT}, blocking=True)
+    await _play(hass, ws, 10, 2)
+    await _stop(hass, ws, 20)
+    turn_on = {"entity_id": LIGHT, "brightness": 40}
+    await hass.services.async_call("light", "turn_on", turn_on, blocking=True)
+    await hass.async_block_till_done()
+    await ws.send_json({"id": 21, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await ws.send_json({"id": 22, "type": "music_reactive/frame", "session_id": 21, "i": 1.0})
+    await asyncio.sleep(0.1)
+    assert light.brightness == 255
+    await ws.send_json({"id": 23, "type": "music_reactive/stop", "session_id": 21})
+    await ws.receive_json()
+    await hass.async_block_till_done()
+    assert light.brightness == 40
+
+
+async def test_light_turned_off_right_after_the_music_stays_off(hass, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.3)
+    monkeypatch.setattr(drivers, "RESTORE_SETTLE", 0.5)
+    listeners = hass.bus.async_listeners().get("call_service", 0)
+    light, ws = await _started(hass, hass_ws_client, delay=0.5)
+    await _play(hass, ws, 2, 16)
+    await _stop(hass, ws, 50)
+    await asyncio.sleep(0.2)
+    assert light.brightness == 100
+    assert hass.states.get(LIGHT).attributes["brightness"] == 255  # HA doesn't know yet
+    await hass.services.async_call("light", "turn_off", {"entity_id": LIGHT}, blocking=True)
+    await asyncio.sleep(1.2)
+    assert not light.on
+    hass.data[DOMAIN]["stopped"].popitem()[1]._verify_task.cancel()
+    await asyncio.sleep(0)
+    assert hass.bus.async_listeners().get("call_service", 0) == listeners
+
+
+async def test_turning_another_light_off_does_not_pause_the_music(hass, hass_ws_client):
+    light = _LateLight(hass)
+    await light.setup()
+    ws = await hass_ws_client(hass)
+    await _start(hass, ws)
+    await _play(hass, ws, 2, 4)
+    light.ignore_off = True
+    await hass.services.async_call("light", "turn_off", {"entity_id": f"{LIGHT}_2"}, blocking=True)
+    sent = light.commands
+    await _play(hass, ws, 20, 8)
+    assert light.commands > sent
+
+
+async def test_nothing_is_sent_while_the_light_is_unavailable(hass, light, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(drivers, "ON_SETTLE", 0.1)
     on, _ = light
     await _setup(hass)
     normal = hass.states.get(LIGHT)

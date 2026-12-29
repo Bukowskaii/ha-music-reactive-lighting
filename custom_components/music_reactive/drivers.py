@@ -7,22 +7,47 @@ import contextlib
 import logging
 import math
 import time
+from collections.abc import Awaitable
 from dataclasses import replace
 from typing import Any
 
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
+    ATTR_BRIGHTNESS_PCT,
     ATTR_COLOR_MODE,
     ATTR_EFFECT,
     ATTR_EFFECT_LIST,
     ATTR_HS_COLOR,
     ATTR_SUPPORTED_COLOR_MODES,
+    ATTR_TRANSITION,
     EFFECT_OFF,
     ColorMode,
 )
 from homeassistant.components.light import DOMAIN as LIGHT_DOMAIN
-from homeassistant.const import ATTR_ENTITY_ID, SERVICE_TURN_ON, STATE_ON, STATE_UNAVAILABLE
-from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.const import (
+    ATTR_AREA_ID,
+    ATTR_DEVICE_ID,
+    ATTR_ENTITY_ID,
+    EVENT_CALL_SERVICE,
+    SERVICE_TOGGLE,
+    SERVICE_TURN_OFF,
+    SERVICE_TURN_ON,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+)
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    Context,
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    State,
+    callback,
+)
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.state import async_reproduce_state
 
@@ -42,8 +67,14 @@ MAX_INTERVAL = 4.0
 RECOVERY = 0.9
 # Up to this many seconds between updates (about 3 a second) single beats can be shown.
 BEAT_GAP = 0.35
-# How often to check whether an offline light is back before capturing its state.
-OFFLINE_POLL = 1.0
+# How often to check whether a light that is off or offline has come on, so it can join.
+ON_POLL = 1.0
+# How long a light that just came on gets to report its new look before that is captured.
+ON_SETTLE = 2.0
+# After a call to turn the light off (and its fade), how long to wait for HA to show it as off.
+# Lights behind a hub report late (3.2 s was measured), and an update sent in the meantime would
+# turn it back on.
+OFF_SETTLE = 10.0
 # How long after a restore HA may still show the music colours. Lights behind a hub report
 # late: up to 7 s was measured on Matter lights.
 RESTORE_SETTLE = 15.0
@@ -73,6 +104,13 @@ def _active_effect(state: State | None) -> str | None:
     return None if effect == EFFECT_OFF else effect
 
 
+def _is_zero(value: Any) -> bool:
+    try:
+        return float(value) == 0
+    except (TypeError, ValueError):
+        return False
+
+
 def _same_colour(now: tuple[float, float] | None, before: tuple[float, float] | None) -> bool:
     """Whether two hs colours are close on the colour wheel (hue means little near white)."""
     if now is None or before is None:
@@ -82,7 +120,10 @@ def _same_colour(now: tuple[float, float] | None, before: tuple[float, float] | 
 
 
 class Driver:
-    """Sends colours at most `rate` times a second, and less often to a light that struggles."""
+    """Sends colours at most `rate` times a second, and less often to a light that struggles.
+
+    Only to a light that is on: music never turns a light on, and one that is turned off stays off.
+    """
 
     kind = "base"
 
@@ -95,7 +136,11 @@ class Driver:
         self._interval = 1.0 / rate  # current time between updates
         self._easier = 1.0  # grows each time the light drops out
         self._dropped_out = False
-        self._unsub_state: CALLBACK_TYPE | None = None
+        self._off_until = 0.0  # someone is turning the light off: send nothing until then
+        self._off_again: float | None = None  # the fade of that call, if ours may land after it
+        self._sending = False
+        self._context = Context()  # tells our own commands from other people's
+        self._unsubs: list[CALLBACK_TYPE] = []
         self._wake = asyncio.Event()
         self._sender: asyncio.Task | None = None
         self._started: asyncio.Task | None = None
@@ -118,12 +163,66 @@ class Driver:
         state = event.data["new_state"]
         if state is None or state.state == STATE_UNAVAILABLE:
             self._dropped_out = True
+        elif state.state != STATE_ON:
+            # This may be an old report, so it doesn't end the wait in _off_until.
+            self._restored_at = 0.0  # whoever turns it on again decides how it looks
+
+    @callback
+    def _service_called(self, event: Event) -> None:
+        """Hold back as soon as someone turns the light off, before HA hears back from it."""
+        if event.data["domain"] != LIGHT_DOMAIN or event.context.id == self._context.id:
+            return
+        service, data = event.data["service"], event.data["service_data"]
+        if service not in (SERVICE_TURN_ON, SERVICE_TURN_OFF, SERVICE_TOGGLE) or not self._is_target(data):
+            return
+        dark = _is_zero(data.get(ATTR_BRIGHTNESS)) or _is_zero(data.get(ATTR_BRIGHTNESS_PCT))  # means off
+        if (service == SERVICE_TURN_ON and not dark) or (service == SERVICE_TOGGLE and not self._is_on()):
+            self._off_until, self._off_again = 0.0, None
+            self._restored_at = 0.0  # it may have a new look now
+            return
+        fade = 0.0
+        with contextlib.suppress(TypeError, ValueError):
+            fade = float(data.get(ATTR_TRANSITION) or 0)
+        self._off_until = time.monotonic() + fade + OFF_SETTLE
+        if self._sending:
+            # That command may reach the light after this one and turn it back on.
+            self._off_again = fade
+
+    def _is_target(self, data: dict[str, Any]) -> bool:
+        """Whether a call with this service data is for this light (as HA resolves targets)."""
+
+        def named(key: str) -> set[str]:
+            return {i.strip() for part in cv.ensure_list(data.get(key)) for i in str(part).split(",")}
+
+        names, groups = named(ATTR_ENTITY_ID), set()
+        while new := {n for n in names if n.startswith("group.")} - groups:
+            groups |= new
+            for state in filter(None, map(self.hass.states.get, new)):
+                names |= set(state.attributes.get(ATTR_ENTITY_ID) or [])
+        if names & {self.entity_id, "all"}:
+            return True
+        entity = er.async_get(self.hass).async_get(self.entity_id)
+        if entity is None or entity.hidden_by or entity.entity_category:
+            return False  # only a call that names it reaches it
+        device = dr.async_get(self.hass).async_get(entity.device_id) if entity.device_id else None
+        area_id = entity.area_id or (device.area_id if device else None)
+        area = ar.async_get(self.hass).async_get_area(area_id) if area_id else None
+        labels = entity.labels | (device.labels if device else set()) | (area.labels if area else set())
+        return bool(
+            entity.device_id in named(ATTR_DEVICE_ID)
+            or area_id in named(ATTR_AREA_ID)
+            or (area is not None and area.floor_id in named("floor_id"))
+            or labels & named("label_id")
+        )
 
     @property
     def available(self) -> bool:
         """Whether the light can take commands. Streaming at an offline device can wedge it."""
         state = self.hass.states.get(self.entity_id)
         return state is not None and state.state != STATE_UNAVAILABLE
+
+    def _may_send(self) -> bool:
+        return self._is_on() and time.monotonic() >= self._off_until
 
     def start(self, previous: Driver | None = None) -> None:
         """Capture the light's state and begin sending, in the background.
@@ -132,7 +231,10 @@ class Driver:
         HA may still show music colours, so the state it captured is taken over instead.
         """
         self._previous = previous
-        self._started = self.hass.async_create_task(self._async_start())
+        # In the background: a light may stay off for hours, and HA waits for ordinary tasks.
+        self._started = self.hass.async_create_background_task(
+            self._async_start(), f"music_reactive start {self.entity_id}"
+        )
 
     def _inherit(self) -> bool:
         """Take over the previous driver's captured state if HA's own may be out of date."""
@@ -141,10 +243,10 @@ class Driver:
             previous = previous._previous
         if previous is None or time.monotonic() - previous._restored_at > RESTORE_SETTLE:
             return False
-        if type(previous) is not type(self) or (previous.was_on and not self._is_on()):
-            # Music never turns a light off, so if it was on and is now off, someone did that.
+        if type(previous) is not type(self):
             return False
         self._prior = previous._prior
+        self._off_until = previous._off_until
         return True
 
     def _is_on(self) -> bool:
@@ -158,21 +260,26 @@ class Driver:
         while previous is not None:
             if previous._verify_task is not None:
                 previous._verify_task.cancel()
+            previous._unsubscribe()
             previous = previous._previous
-        while not self._stopped and not self.available:
+        waited = was_off = False
+        while not self._stopped and (waited or not self._is_on()):
+            waited = not self._is_on()
+            was_off |= waited and self.available
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._halt.wait(), OFFLINE_POLL)
+                await asyncio.wait_for(self._halt.wait(), ON_POLL if waited else ON_SETTLE)
         if self._stopped:
             return
-        if not self._inherit():
+        if was_off or not self._inherit():
             self.read_prior()
         self._captured = True
         self._previous = None
         await self.async_prepare()
         if not self._stopped:
-            self._unsub_state = async_track_state_change_event(
-                self.hass, [self.entity_id], self._state_changed
-            )
+            self._unsubs = [
+                async_track_state_change_event(self.hass, [self.entity_id], self._state_changed),
+                self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._service_called),
+            ]
             self._sender = self.hass.async_create_background_task(
                 self._send_loop(), f"music_reactive sender {self.entity_id}"
             )
@@ -207,7 +314,7 @@ class Driver:
             if self._stopped:
                 break
             colour = self._take(loop.time() - started)
-            if not self.available:
+            if not self._may_send():
                 continue
             if self._dropped_out:
                 # We may have been too much for it, so go easier for the rest of the session.
@@ -220,7 +327,7 @@ class Driver:
             started = loop.time()
             failed = False
             try:
-                await self.async_send(colour)
+                await self._command(self.async_send(colour))
             except Exception:
                 failed = True
                 _LOGGER.debug("Send to %s failed", self.entity_id, exc_info=True)
@@ -230,6 +337,32 @@ class Driver:
             # wait out the rate limit, but wake at once if the light is being stopped
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._halt.wait(), pause)
+
+    async def _command(self, command: Awaitable[None]) -> None:
+        """Send a command of ours, then repeat a "turn off" that came while it was on its way."""
+        self._sending = True
+        try:
+            await command
+        finally:
+            self._sending = False
+            if self._off_again is not None:
+                await self._turn_off_again()
+
+    async def _turn_off_again(self) -> None:
+        """Repeat someone's "turn off" that a command of ours may have undone."""
+        fade, self._off_again = self._off_again, None
+        self._off_until = time.monotonic() + fade + OFF_SETTLE
+        data = {ATTR_ENTITY_ID: self.entity_id} | ({ATTR_TRANSITION: fade} if fade else {})
+        try:
+            await self.hass.services.async_call(
+                LIGHT_DOMAIN, SERVICE_TURN_OFF, data, blocking=True, context=self._context
+            )
+        except Exception:
+            _LOGGER.debug("Could not turn %s off again", self.entity_id, exc_info=True)
+
+    def _unsubscribe(self) -> None:
+        while self._unsubs:
+            self._unsubs.pop()()
 
     def _pace(self, took: float, failed: bool) -> float:
         """How long to wait after a command that took `took` seconds."""
@@ -249,8 +382,6 @@ class Driver:
     async def _async_stop(self) -> None:
         self._stopped = True
         self._halt.set()
-        if self._unsub_state is not None:
-            self._unsub_state()
         if self._started is not None:
             await self._started
         if self._sender is not None:
@@ -265,24 +396,42 @@ class Driver:
                     await self._sender
         if not self._captured:
             return  # never touched the light
-        await self._restore()
+        if self.available and not self._is_on():
+            # Music never turns a light off, so someone did. Restoring would turn it back on.
+            self._unsubscribe()
+            return
+        if time.monotonic() < self._off_until:
+            self._restored_at = self._off_until  # on its way off; restored below if that fails
+        else:
+            await self._restore()
         self._verify_task = self.hass.async_create_background_task(
             self._verify_restore(), f"music_reactive verify {self.entity_id}"
         )
 
     async def _restore(self) -> None:
         try:
-            await self.async_restore()
+            await self._command(self.async_restore())
         except Exception:
             _LOGGER.exception("Could not restore %s", self.entity_id)
         self._restored_at = time.monotonic()
 
     async def _verify_restore(self) -> None:
         """Send the restore again if the light missed it (dropped command, or it was offline)."""
+        try:
+            await self._async_verify_restore()
+            # Keep watching for as long as the next session may take over the captured look.
+            await asyncio.sleep(max(0.0, self._restored_at + RESTORE_SETTLE - time.monotonic()))
+        finally:
+            self._unsubscribe()
+
+    async def _async_verify_restore(self) -> None:
         deadline = time.monotonic() + RESTORE_VERIFY
         retries = matches = 0
         while matches < 2 and time.monotonic() < deadline:
             await asyncio.sleep(RESTORE_CHECK)
+            if time.monotonic() < self._off_until:
+                matches, deadline = 0, self._off_until + RESTORE_VERIFY
+                continue
             if not self.available:
                 matches = 0
                 continue
@@ -290,7 +439,7 @@ class Driver:
                 matches += 1
                 continue
             context = self.hass.states.get(self.entity_id).context
-            if context.user_id or context.parent_id or (self.was_on and not self._is_on()):
+            if context.user_id or context.parent_id or not self._is_on():
                 return  # a person or an automation has changed the light since
             if retries == RESTORE_RETRIES:
                 _LOGGER.warning("%s did not return to its earlier state", self.entity_id)
@@ -298,11 +447,6 @@ class Driver:
             matches = 0
             retries += 1
             await self._restore()
-
-    @property
-    def was_on(self) -> bool:
-        """Whether the light was on before the music."""
-        raise NotImplementedError
 
     def is_restored(self) -> bool:
         """Whether the light is back in its captured state."""
@@ -334,14 +478,10 @@ class GenericLightDriver(Driver):
         self._effect_tries = 0
         self._effect_tried_at = 0.0
 
-    @property
-    def was_on(self) -> bool:
-        return self._prior is not None and self._prior.state == STATE_ON
-
     def is_restored(self) -> bool:
         state, prior = self.hass.states.get(self.entity_id), self._prior
-        if prior is None or prior.state != STATE_ON:
-            return prior is None or state.state == prior.state
+        if prior is None:
+            return True
         now, before = (s.attributes.get(ATTR_COLOR_MODE) for s in (state, prior))
         if state.state != STATE_ON or now != before:
             return False
@@ -367,8 +507,7 @@ class GenericLightDriver(Driver):
             # Takes this update's slot; the colour follows in the next one.
             self._effect_tries += 1
             self._effect_tried_at = time.monotonic()
-            data = {ATTR_ENTITY_ID: self.entity_id, ATTR_EFFECT: EFFECT_OFF}
-            await self.hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_ON, data, blocking=True)
+            await self._turn_on({ATTR_ENTITY_ID: self.entity_id, ATTR_EFFECT: EFFECT_OFF})
             return
         data: dict[str, Any] = {
             ATTR_ENTITY_ID: self.entity_id,
@@ -376,13 +515,18 @@ class GenericLightDriver(Driver):
         }
         if self._colour:
             data[ATTR_HS_COLOR] = (colour.hue, colour.saturation * 100.0)
-        await self.hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_ON, data, blocking=True)
+        await self._turn_on(data)
+
+    async def _turn_on(self, data: dict[str, Any]) -> None:
+        await self.hass.services.async_call(
+            LIGHT_DOMAIN, SERVICE_TURN_ON, data, blocking=True, context=self._context
+        )
 
     def _must_end_effect(self) -> bool:
         """Whether an effect is running that the light may not leave for a colour by itself.
 
-        Checked while sending, not at the start: a light that was off reports its effect only
-        once it is on. Tries are spaced out, because lights can be slow to report the change.
+        Checked while sending, because the first try can get lost. Tries are spaced out, because
+        lights can be slow to report the change.
         """
         if self._effect_tries == EFFECT_TRIES:
             return False
@@ -395,4 +539,4 @@ class GenericLightDriver(Driver):
 
     async def async_restore(self) -> None:
         if self._prior is not None:
-            await async_reproduce_state(self.hass, [self._prior])
+            await async_reproduce_state(self.hass, [self._prior], context=self._context)

@@ -48,6 +48,9 @@ owns the lights. **No cloud, no new network port, no device keys outside HA.**
    before the session. Silence alone does **not** end a session (decision 2026-12-06: ending on
    2 s of silence flipped lights between music and normal at every song gap and in games);
    `--stop-after-silence` opts back into that.
+   **Music never turns a light on** (decision 2026-12-29): a light that is off is left alone. It joins
+   when someone turns it on, and one that is turned off during the music stays off, also when the
+   session ends.
 8. **License: MIT.**
 
 ## 3. Device facts (Tuya fan-light, measured)
@@ -106,9 +109,12 @@ Nothing shipped depends on these since 0.2.0. They are kept for a possible futur
 ## 6. Invariants
 
 1. Only enrolled lights are ever touched.
-2. Prior light state is captured at session start and restored at session end (timeout 5 s
-   with no frames). What is captured is the light's HA state, and only values that were actually
-   read are put back; nothing is guessed.
+2. A light's state is captured when it joins (at session start, or when it comes on later) and
+   restored at session end (timeout 5 s with no frames), unless the light is off by then. What is
+   captured is the light's HA state, and only values that were actually read are put back; nothing is
+   guessed. HA doesn't report the look of a light that is off, so such a light is not driven. The one
+   thing sent to a light that is off or going off is someone's own "turn off" again, if a music command
+   was already on its way when they gave it.
 3. Streamed updates within a session: no more than 5/s per light by default, and never more than
    10/s whatever the user sets. A restore, or the start of a new session, is sent in addition.
 4. The client holds no device keys and talks only to HA.
@@ -189,6 +195,7 @@ system output), silence threshold.
 | Tuya fast path | removed in 0.2.0 | HACS review 2026-12-29: it drove tuya_local's private connection, which any Tuya Local release can break; may return through a public action (§11) |
 | Default rate | 5/s (was 2/s) | camera test 2026-12-29: at 2/s none of three lights (Hue, IKEA, Tuya) showed the beat; Hue takes about 0.2 s per command, so more doesn't help it |
 | Brightness of an update | loudest since the last one; the average if that was over 0.35 s ago | 219 bass hits of recorded music: at 5/s loudest shows 96 % of them, newest 75 %; at 2/s none shows hits, and the average follows the swells best |
+| Lights that are off | left off | HA doesn't report their colour or brightness, so it could not be put back; they would come on in the music's colour the next time (user, 2026-12-29) |
 | Client | cross-platform CLI | simplest to build and package; tray app later |
 | License | MIT | HACS norm, maximum adoption |
 | Transport | HA websocket API + long-lived token | no new port, reuses HA auth |

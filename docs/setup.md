@@ -92,7 +92,13 @@ The lights stay under music control for as long as the client runs, including pa
 songs and quiet moments in games: during silence they rest at their minimum brightness instead
 of flipping back to normal. To hand a light back, turn its **Follow music** switch off in Home
 Assistant (it is restored immediately and rejoins when you turn it back on), or stop the client
-with Ctrl+C to restore every light.
+with Ctrl+C to restore every light that is on.
+
+Lights that are off stay off: they join a few seconds after you turn them on. If you turn a light off
+in Home Assistant while the music plays, it stays off. With a wall switch, remote or another app, a
+light that reports slowly can come back on, because the next update may go out before Home Assistant
+knows; turn it off in Home Assistant instead. After you turn a light off during the music, it may
+still have the music's colour the next time it comes on.
 
 Because **Follow music** is an ordinary switch, automations can decide when lights react: for
 example turn it off when a game starts, or only turn it on in the evening. If you prefer lights

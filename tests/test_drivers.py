@@ -16,7 +16,6 @@ class FakeDriver(drivers.Driver):
 
     delay = 0.0
     fail = False
-    was_on = True
 
     def __init__(self, hass, rate: float) -> None:
         super().__init__(hass, LIGHT, rate)
@@ -58,6 +57,7 @@ async def driver(hass, monkeypatch):
     monkeypatch.setattr(drivers, "SLOW_COMMAND", 0.05)
     monkeypatch.setattr(drivers, "MAX_INTERVAL", 0.4)
     monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.01)
+    monkeypatch.setattr(drivers, "RESTORE_SETTLE", 0.05)
     hass.states.async_set(LIGHT, "on")
     driver = FakeDriver(hass, rate=20)
     driver.start()
@@ -129,7 +129,9 @@ async def test_a_changed_rate_applies_during_the_session(driver):
 
 
 async def test_what_an_offline_light_missed_is_not_shown_when_it_returns(hass, monkeypatch):
-    monkeypatch.setattr(drivers, "OFFLINE_POLL", 0.05)
+    monkeypatch.setattr(drivers, "ON_POLL", 0.05)
+    monkeypatch.setattr(drivers, "ON_SETTLE", 0.05)
+    monkeypatch.setattr(drivers, "RESTORE_SETTLE", 0.05)
     monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.01)
     hass.states.async_set(LIGHT, "unavailable")
     driver = FakeDriver(hass, rate=20)
