@@ -14,11 +14,11 @@
 
 A small client on your desktop listens to system audio and boils it down to an intensity and
 colour about 20 times a second. A Home Assistant custom integration turns those frames into light
-commands. Tuya lights with a music mode (managed by [Tuya Local](https://github.com/make-all/tuya-local))
-get a fast path of up to 10 updates per second; any other HA light works through a slower fallback
-of about 2 per second.
+commands, up to 5 per second by default. It works with any light in Home Assistant that can dim; colour
+lights also change colour.
 
-> Status: **0.1.0, early.** Tested against a Tuya RGB ceiling-fan light and HA's test harness.
+> Status: **0.2.0, early.** Tested on IKEA lights over Matter, a Hue bulb over Zigbee (ZHA), a Tuya
+> ceiling fan's light and HA's test harness.
 > See [PLAN.md](PLAN.md) for the design.
 
 ```
@@ -27,8 +27,8 @@ desktop audio → mrl-client (analysis) → HA websocket API → integration →
 
 ## Install
 
-**Full walkthrough: [docs/setup.md](docs/setup.md)**, including how to create the access token,
-how to get a Tuya device's local key for Tuya Local, and troubleshooting. The short version:
+**Full walkthrough: [docs/setup.md](docs/setup.md)**, including how to create the access token
+and troubleshooting. The short version:
 
 ### 1. The integration
 
@@ -60,6 +60,11 @@ in music mode through pauses between songs (they rest at their minimum brightnes
 to exactly how they were when you turn a light's **Follow music** switch off, stop the client, or
 if it disconnects.
 
+Music never turns a light on. A light that is off joins a few seconds after you turn it on. One you turn
+off in Home Assistant while the music plays stays off, but may still have the music's colour the next
+time it comes on ([wall switches and remotes](docs/setup.md#5-run-it) can be slower to register). A group
+counts as on while any of its lights is on, and then the music lights all of them.
+
 | Platform | Audio capture |
 |---|---|
 | Windows | works out of the box (WASAPI loopback of the default output) |
@@ -82,22 +87,22 @@ Open the light's entry under **Devices & services → Music Reactive Lighting �
 | Minimum / maximum brightness | 15 % / 100 % | Brightness range used while music plays |
 | Saturation | 100 % | Lower for pastel colours |
 | Beat boost | 0 % | Extra flash on each detected beat (the analysis already follows hits) |
-| Maximum updates per second | 0 (auto) | Auto = 10 on the Tuya fast path, 2 otherwise |
-| Use the light's music mode | on | Turn off to drive a Tuya light with ordinary light commands |
+| Maximum updates per second | 0 (auto) | Auto = 5; you can set 1 to 10. A light only gets an update when the music has changed enough to see, or after a second without one if the light is free, so a beat rarely has to wait for a turn. A light that can't be updated about three times a second follows the average loudness instead of single beats. Updates slow down by themselves when commands take long or fail, or the light drops offline |
 | Enabled | on | Whether this light takes part |
 
 Each enrolled light also gets entities you can put on a dashboard or use in automations:
 **Music colour** (a light-style control with a colour wheel: picking a colour switches to static
 mode; on = static mode, off = back to the previous mode; its brightness slider sets the maximum
 brightness),
-**Follow music** (switch), **Colour mode** and **Brightness follows** (selects), and **Music session active** (binary sensor,
-with the path in use as an attribute).
+**Follow music** (switch), **Colour mode** and **Brightness follows** (selects), and **Music session active** (binary sensor;
+its `max_updates_per_second` attribute is the maximum you set, not the slower rate a struggling light gets).
 
 ## Security
 
 - The client talks only to Home Assistant's own websocket API; no new port is opened.
 - Commands require an administrator token, and only lights you enrolled can be driven.
-- Device keys never leave Home Assistant: the Tuya fast path reuses Tuya Local's connection.
+- Lights are driven only through Home Assistant's own `light.turn_on` and `light.turn_off` actions; the
+  integration never sees device keys.
 
 ## Development
 

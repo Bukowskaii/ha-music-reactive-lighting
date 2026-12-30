@@ -1,6 +1,7 @@
 # ha-music-reactive-lighting — design
 
-Status: **0.1.0 in progress** (2026-12-06). Phases 1–4 have a first implementation; phase 2's DP 28 gate and phase 5 are open.
+Status: **0.2.0** (2026-12-29). The Tuya fast path shipped in 0.1.0 and was removed in 0.2.0 after the
+HACS review (§13). Phases 1, 3 and 4 are implemented; phase 5 is open.
 
 ## 1. Why this exists
 
@@ -11,7 +12,8 @@ connects desktop audio to this light:
 
 - Spotify's beat-level Audio Analysis API was closed to new apps on 2024-11-27.
 - LedFx, SignalRGB and OpenRGB don't speak Tuya; Hue Sync and Govee only drive their own brands.
-- Home Assistant light services manage roughly 1–2 updates/s on a Tuya light, too slow for beats.
+- Home Assistant light commands reach the fan at up to 10/s, but it fades between them, which smears
+  beats (camera test, 2026-12-29).
 
 Measured on 2026-12-06: the fan accepts Tuya `music_data` (DP 27) **locally**, follows it in
 "jump" mode at up to **8 changes/s**, with about **0.3 s** end-to-end delay, most of it the fan's Wi-Fi.
@@ -23,10 +25,9 @@ owns the lights. **No cloud, no new network port, no device keys outside HA.**
 
 1. **Distributed through the Home Assistant Marketplace** (built into HA since 2026.11; HACS-based
    catalog) as a community integration. It must work on every install type, including HA Container.
-2. **Lights, v1:**
-   - *Fast path:* Tuya lights managed by `tuya_local` that expose a music-data DP (DP 27 style),
-     driven at ≤10 updates/s through **tuya_local's existing device connection**.
-   - *Slow path:* any HA `light` entity via `light.turn_on`, rate-limited to about 2 updates/s.
+2. **Lights:** any HA `light` entity, driven only through HA's public light actions
+   (`light.turn_on`), at up to 5 updates/s by default; the user can set 1–10 per light. The integration
+   never uses another integration's internals (decision 2026-12-29, §13).
 3. **Client, v1:** a **cross-platform Python CLI** (`pip install`). Windows WASAPI loopback first;
    Linux via the PulseAudio/PipeWire monitor source; macOS needs a loopback driver
    (e.g. BlackHole), documented but not bundled.
@@ -47,9 +48,14 @@ owns the lights. **No cloud, no new network port, no device keys outside HA.**
    before the session. Silence alone does **not** end a session (decision 2026-12-06: ending on
    2 s of silence flipped lights between music and normal at every song gap and in games);
    `--stop-after-silence` opts back into that.
+   **Music never turns a light on** (decision 2026-12-29): a light that is off is left alone. It joins
+   when someone turns it on, and one that is turned off during the music stays off, also when the
+   session ends.
 8. **License: MIT.**
 
-## 3. Device facts this design depends on (Tuya fan-light, measured)
+## 3. Device facts (Tuya fan-light, measured)
+
+Nothing shipped depends on these since 0.2.0. They are kept for a possible future fast path (§11).
 
 | Fact | Evidence |
 |---|---|
@@ -73,9 +79,8 @@ owns the lights. **No cloud, no new network port, no device keys outside HA.**
 │ mrl-client (CLI)         │   (wss/ws, LLAT)│ custom_components/music_reactive          │
 │  loopback capture        │ ──────────────► │  websocket cmd: music_reactive/frame      │
 │  Analyzer D → frame      │   ~20 frames/s  │  SessionManager (per client, per light)   │
-│  {i, hue_f, beat, t}     │ ◄────────────── │   ├─ TuyaMusicDriver → tuya_local device  │
-│                          │   acks/config   │   │     (DP21=music, DP27 @ ≤10/s, jump)   │
-└──────────────────────────┘                 │   └─ GenericLightDriver → light.turn_on   │
+│  {i, hue_f, beat, t}     │ ◄────────────── │   └─ GenericLightDriver → light.turn_on   │
+└──────────────────────────┘   acks/config   │        (5/s by default, at most 10/s)     │
                                              │  entities: mode, floor, punch, cycle,     │
                                              │            enabled, session active        │
                                              └───────────────────────────────────────────┘
@@ -97,29 +102,33 @@ owns the lights. **No cloud, no new network port, no device keys outside HA.**
   the integration's config**, never arbitrary entities.
 - **Abuse limits:** frames are rate-limited per client (≤30/s, extras dropped); each value is
   clamped; a malformed frame closes the session.
-- **Device keys:** never leave HA. The fast path calls tuya_local in-process.
+- **Device keys:** never seen by this integration. Lights are driven only through HA's light actions.
 - **Client config:** the token is stored in the OS keyring when available, otherwise in a
   `0600` config file; it is never logged.
 
 ## 6. Invariants
 
 1. Only enrolled lights are ever touched.
-2. Prior light state is captured at session start and restored at session end (timeout 5 s
-   with no frames). For Tuya mix lights this includes DP 20, 21, 22, 23, 24, 25 and the DP 51
-   mix, taken from tuya_local's cached values. DP 51 is push-only (§3) and must never be probed
-   by writing, because the probe itself changes the light. If it is unknown at session start, the
-   restore falls back to white only: DP 21 = `white` with the cached brightness and colour
-   temperature.
-3. No more than 10 commands/s per Tuya device, and no more than 2/s per generic light.
+2. A light's state is captured when it joins (at session start, or when it comes on later) and
+   restored at session end (timeout 5 s with no frames), unless the light is off by then. What is
+   captured is the light's HA state, and only values that were actually read are put back; nothing is
+   guessed. HA doesn't report the look of a light that is off, so such a light is not driven. The one
+   thing sent to a light that is off or going off is someone's own "turn off" again, if a music command
+   was already on its way when they gave it.
+3. Streamed updates within a session: no more than 5/s per light by default, and never more than
+   10/s whatever the user sets. A restore, or the start of a new session, is sent in addition.
 4. The client holds no device keys and talks only to HA.
 5. With no session active, the integration sends nothing to any light.
+6. Never more than one streamed command in flight per light. After a slow (≥0.5 s) or failed
+   command the light rests for twice the previous interval, up to 4 s; it recovers gradually. A light that drops offline gets half the
+   rate for the rest of the session. Lights whose integration doesn't wait for the device (Tuya Local)
+   show only failures and dropouts, not lag.
 
 ## 7. Tech stack
 
 Integration: Python, HA core APIs (`websocket_api`, config flow, `select`/`number`/`switch`
-platforms). Fast path through `tuya_local`'s device object, with the version pinned and checked
-at setup; if the internal API is missing it falls back to the slow path with a warning. Client:
-Python ≥3.11, `numpy`, `soundcard` (WASAPI/Pulse/CoreAudio), `websockets`, `keyring`.
+platforms) and HA's light actions. Client: Python ≥3.11, `numpy`, `soundcard`
+(WASAPI/Pulse/CoreAudio), `websockets`, `keyring`.
 Tests: `pytest`, `pytest-homeassistant-custom-component`. CI: GitHub Actions running ruff,
 pytest, the HACS validation action and hassfest; Marketplace inclusion needs both actions passing
 with no ignored checks, plus a full GitHub release.
@@ -152,14 +161,8 @@ does it stop the session after N s below the RMS floor.
 
 1. **Integration core:** config flow (pick enrolled lights), websocket commands, SessionManager,
    GenericLightDriver, restore-on-end. Tests.
-2. **Tuya fast path:** TuyaMusicDriver through tuya_local, with capability detection (DP 27
-   present in the device config) and a fallback.
-   - **Gate first:** camera-test DP 28 (`control_data`) with the DP 27 frame format. If it drives
-     colour and brightness without switching DP 21 to `music`, prefer it: there's no mode
-     change to undo and potentially less lag. Otherwise use DP 21 = `music` + DP 27 as measured.
-   - Detection only finds lights whose tuya_local config lists DP 27. For the reference fan that
-     config is on a fork branch until tuya_local accepts it upstream; until then the fan works
-     only with the patched config, and other users get the generic path.
+2. **Tuya fast path:** shipped in 0.1.0 through tuya_local's internals, removed in 0.2.0 (§13).
+   A replacement is future work (§11).
 3. **Client CLI:** capture, Analyzer D, websocket session, `mrl-client login/run/devices`.
 4. **HA entities:** mode, floor, punch, cycle, enabled, session-active sensor.
 5. **Release:** README, hacs.json, CI (HACS action + hassfest), full GitHub release v0.1.0, PyPI publish for the
@@ -168,6 +171,14 @@ does it stop the session after N s below the RMS floor.
 ## 11. Future / non-goals
 
 - Not a Supervisor add-on. No phone client in v1. No Spotify API dependency.
+- Future: a Tuya fast path (≤10 updates/s), only through a **public action in a Tuya Local release**
+  that accepts music data. As of Tuya Local 2026.12.1, a few device configs offer it as a text entity
+  (`text.set_value`); the reference fan's doesn't, and it is untested. Conditions:
+  - Restore only what was read: if the mode could not be read, leave it alone; otherwise put back
+    exactly that value, including `music`.
+  - Camera-test DP 28 (`control_data`) with the DP 27 frame format first. If it drives colour and
+    brightness without switching DP 21 to `music`, prefer it: there's no mode change to undo.
+  - The reference fan's tuya_local config is on a fork branch and has to be accepted upstream too.
 - Future: per-pixel effects for addressable lights (WLED already covers this), multiple
   simultaneous clients, latency compensation.
 
@@ -181,14 +192,18 @@ system output), silence threshold.
 
 | Decision | Chosen | Why |
 |---|---|---|
-| v1 light scope | Tuya fast path + generic slow path | broad appeal; Tuya is what we can test |
-| Tuya transport | reuse tuya_local's connection | no second connection, no key handling |
+| Light scope | every HA light through `light.turn_on` | broad appeal; public API only |
+| Tuya fast path | removed in 0.2.0 | HACS review 2026-12-29: it drove tuya_local's private connection, which any Tuya Local release can break; may return through a public action (§11) |
+| Default rate | 5/s (was 2/s) | camera test 2026-12-29: at 2/s none of three lights (Hue, IKEA, Tuya) showed the beat; Hue takes about 0.2 s per command, so more doesn't help it |
+| Brightness of an update | loudest since the last look, or the newest if that isn't visibly brighter; the average for a light that needs longer than 0.35 s between updates | 219 bass hits of recorded music: at 5/s loudest shows 96 % of them, newest 75 %; at 2/s none shows hits, and the average follows the swells best |
+| When to send | when brightness moves by about 1/8 of its range or the colour visibly shifts, or after 1 s without an update if the light is free (§6.6); colour only if it moved or is over 1 s old | camera test 2026-12-29, same recorded music, against a fixed 5/s: a Hue bulb over ZHA shows 54 % of hits within 0.2 s instead of 37 %, with a third fewer commands; delay 0.34 s instead of 0.51 s on IKEA over Matter, where the back-off cut the rate by a further third in two of three passes; inconclusive on the Tuya fan. Results vary by 10–20 points between runs. Many lights take colour and brightness as two commands |
+| Predicting beats | not used | same test: about a third of the predicted flashes were off the beat |
+| Lights that are off | left off | HA doesn't report their colour or brightness, so it could not be put back; they would come on in the music's colour the next time (user, 2026-12-29) |
 | Client | cross-platform CLI | simplest to build and package; tray app later |
 | License | MIT | HACS norm, maximum adoption |
 | Transport | HA websocket API + long-lived token | no new port, reuses HA auth |
 | Where analysis runs | client | music lives there; HA stays light |
-| Fan update mode | jump (DP 27 mode 0) | fade mode smooths away beats (measured) |
+| Fan update mode, if the fast path returns | jump (DP 27 mode 0) | fade mode smooths away beats (measured) |
 | Spotify Audio Analysis | not used | closed to new apps since 2024-11-27 |
 | Default brightness source | bass only | live test 2026-12-06: whole-mix intensity "flashes but doesn't feel alongside the music"; bass felt right |
 | Silence | keeps the session; lights rest at the floor | ending on 2 s of silence flipped lights at every song gap and in games (user, 2026-12-06) |
-| Restore when DP 51 is unknown | white only, from cached brightness/temp | probing DP 51 changes the light (§3) |

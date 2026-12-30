@@ -17,16 +17,14 @@ from homeassistant.helpers.event import async_track_time_interval
 from .colour import Frame, beat_envelope, compute, option
 from .const import (
     AUTO_RATE_GENERIC,
-    AUTO_RATE_MUSIC,
     CONF_LIGHT,
     DOMAIN,
     MAX_FRAMES_PER_SECOND,
     OPT_ENABLED,
     OPT_MAX_RATE,
-    OPT_MUSIC_MODE,
     SESSION_TIMEOUT,
 )
-from .drivers import Driver, GenericLightDriver, TuyaMusicDriver
+from .drivers import Driver, GenericLightDriver
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,15 +36,30 @@ def _stopped_drivers(hass: HomeAssistant) -> dict[str, Driver]:
     return hass.data[DOMAIN].setdefault("stopped", {})
 
 
+@callback
+def watch_light(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Notice when an enrolled light is being turned off, so that music starting then won't undo it."""
+    stopped = _stopped_drivers(hass)
+    if entry.entry_id not in stopped:
+        stopped[entry.entry_id] = make_driver(hass, entry)
+    stopped[entry.entry_id].listen()
+
+
+@callback
+def release_light(hass: HomeAssistant, entry_id: str) -> None:
+    """The reverse of watch_light. The driver is kept, in case the light is only being reloaded."""
+    if (driver := _stopped_drivers(hass).get(entry_id)) is not None:
+        driver.release()
+
+
 def make_driver(hass: HomeAssistant, entry: ConfigEntry) -> Driver:
-    """Pick the fastest driver this light supports."""
-    entity_id = entry.data[CONF_LIGHT]
-    max_rate = option(entry.options, OPT_MAX_RATE)
-    if option(entry.options, OPT_MUSIC_MODE):
-        driver = TuyaMusicDriver.probe(hass, entity_id, max_rate or AUTO_RATE_MUSIC)
-        if driver is not None:
-            return driver
-    return GenericLightDriver(hass, entity_id, max_rate or AUTO_RATE_GENERIC)
+    """Create the driver for an enrolled light."""
+    return GenericLightDriver(hass, entry.data[CONF_LIGHT], _rate(entry))
+
+
+def _rate(entry: ConfigEntry) -> float:
+    """The most updates a second this light may get."""
+    return option(entry.options, OPT_MAX_RATE) or AUTO_RATE_GENERIC
 
 
 class Session:
@@ -112,7 +125,11 @@ class Session:
             self.stop_light(entry_id)
         changed = False
         for entry in wanted:
-            if entry.entry_id not in self.drivers:
+            driver = self.drivers.get(entry.entry_id)
+            if driver is not None and driver.rate != _rate(entry):
+                driver.rate = _rate(entry)
+                changed = True
+            if driver is None:
                 driver = make_driver(self.hass, entry)
                 _LOGGER.debug(
                     "Session %s: %s via %s at %s/s",
