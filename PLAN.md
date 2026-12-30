@@ -195,6 +195,8 @@ system output), silence threshold.
 | Tuya fast path | removed in 0.2.0 | HACS review 2026-12-29: it drove tuya_local's private connection, which any Tuya Local release can break; may return through a public action (§11) |
 | Default rate | 5/s (was 2/s) | camera test 2026-12-29: at 2/s none of three lights (Hue, IKEA, Tuya) showed the beat; Hue takes about 0.2 s per command, so more doesn't help it |
 | Brightness of an update | loudest since the last one; the average if that was over 0.35 s ago | 219 bass hits of recorded music: at 5/s loudest shows 96 % of them, newest 75 %; at 2/s none shows hits, and the average follows the swells best |
+| When to send | when brightness moves by about 1/8 of its range or the colour visibly shifts, or after 1 s without an update if the light is free (§6.6); colour only if it moved or is over 1 s old | camera test 2026-12-29, same recorded music, against a fixed 5/s: a Hue bulb over ZHA shows 54 % of hits within 0.2 s instead of 37 %, with a third fewer commands; delay 0.34 s instead of 0.51 s on IKEA over Matter, where the back-off cut the rate by a further third in two of three passes; inconclusive on the Tuya fan. Results vary by 10–20 points between runs. Many lights take colour and brightness as two commands |
+| Predicting beats | not used | same test: about a third of the predicted flashes were off the beat |
 | Lights that are off | left off | HA doesn't report their colour or brightness, so it could not be put back; they would come on in the music's colour the next time (user, 2026-12-29) |
 | Client | cross-platform CLI | simplest to build and package; tray app later |
 | License | MIT | HACS norm, maximum adoption |

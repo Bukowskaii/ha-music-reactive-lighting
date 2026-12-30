@@ -41,6 +41,7 @@ class Colour:
     hue: float
     saturation: float
     brightness: float
+    swing: float = 1.0  # how far the light's settings let the music move the brightness
 
 
 def option(options: dict[str, Any], key: str) -> Any:
@@ -80,4 +81,5 @@ def compute(options: dict[str, Any], frame: Frame, now: float, beat_env: float) 
         hue=hue % 360.0,
         saturation=saturation,
         brightness=lo + (hi - lo) * level,
+        swing=hi - lo,
     )

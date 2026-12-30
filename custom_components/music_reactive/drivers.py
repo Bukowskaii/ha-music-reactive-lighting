@@ -69,6 +69,14 @@ MAX_INTERVAL = 4.0
 RECOVERY = 0.9
 # Up to this many seconds between updates (about 3 a second) single beats can be shown.
 BEAT_GAP = 0.35
+# Brightness changes worth an update, as a share of what the light's settings let the music move...
+RISE = 0.15
+FALL = 0.12
+MIN_SWING = 0.05
+# ...and colour changes, as a distance on the colour wheel (its radius is 100).
+COLOUR_STEP = 10.0
+# Send at least this often (seconds) even if nothing changed: a light can miss a command.
+REFRESH = 1.0
 # Most brightness values kept between two updates: MAX_INTERVAL at the highest frame rate.
 MAX_LEVELS = round(MAX_INTERVAL * MAX_FRAMES_PER_SECOND)
 # How often to check whether a light that is off or offline has come on, so it can join.
@@ -119,8 +127,17 @@ def _same_colour(now: tuple[float, float] | None, before: tuple[float, float] | 
     """Whether two hs colours are close on the colour wheel (hue means little near white)."""
     if now is None or before is None:
         return before is None
-    a, b = ((s * math.cos(math.radians(h)), s * math.sin(math.radians(h))) for h, s in (now, before))
-    return math.dist(a, b) <= COLOUR_TOLERANCE
+    return _colour_distance(now, before) <= COLOUR_TOLERANCE
+
+
+def _colour_distance(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """How far apart two hs colours are on the colour wheel, whose radius is 100."""
+    x, y = ((s * math.cos(math.radians(h)), s * math.sin(math.radians(h))) for h, s in (a, b))
+    return math.dist(x, y)
+
+
+def _hs(colour: Colour) -> tuple[float, float]:
+    return (colour.hue, colour.saturation * 100.0)
 
 
 class Driver:
@@ -136,9 +153,11 @@ class Driver:
         self.entity_id = entity_id
         self.rate = rate
         self._latest: Colour | None = None
-        # brightness of every colour since the last update
+        self._shown: Colour | None = None  # what we last sent; None if the light may not show it
+        # brightness of every colour since we last looked at them
         self._levels: deque[float] = deque(maxlen=MAX_LEVELS)
         self._interval = 1.0 / rate  # current time between updates
+        self._cadence = 0.0  # from the last command to the first moment another may follow
         self._easier = 1.0  # grows each time the light drops out
         self._dropped_out = False
         self._off_until = 0.0  # someone is turning the light off: send nothing until then
@@ -172,6 +191,7 @@ class Driver:
         elif state.state != STATE_ON:
             # This may be an old report, so it doesn't end the wait in _off_until.
             self._restored_at = 0.0  # whoever turns it on again decides how it looks
+            self._drop_pending()  # and it won't show what we sent before
 
     @callback
     def _service_called(self, event: Event) -> None:
@@ -181,6 +201,7 @@ class Driver:
         service, data = event.data["service"], event.data["service_data"]
         if service not in (SERVICE_TURN_ON, SERVICE_TURN_OFF, SERVICE_TOGGLE) or not self._is_target(data):
             return
+        self._drop_pending()  # it may not look like what we sent any more
         dark = _is_zero(data.get(ATTR_BRIGHTNESS)) or _is_zero(data.get(ATTR_BRIGHTNESS_PCT))  # means off
         if (service == SERVICE_TURN_ON and not dark) or (service == SERVICE_TOGGLE and not self._is_on()):
             self._off_until, self._off_again = 0.0, None
@@ -304,19 +325,46 @@ class Driver:
     def _drop_pending(self) -> None:
         self._latest = None
         self._levels.clear()
+        self._shown = None
 
     def _take(self, gap: float) -> Colour | None:
-        """The colour to send now, `gap` seconds after the previous update.
+        """The colour to send now, `gap` seconds after the previous update, or None to send nothing.
 
-        Often enough to show beats: as bright as the loudest moment since then, or most beats
-        would fall between two updates. Less often: the average, which follows the music's swells.
+        Changes nobody would notice are skipped, so that a beat finds the light free. A light quick
+        enough to show beats jumps to the loudest moment since the last look, or most beats would
+        fall between two updates. A slower one gets the average, which follows the music's swells.
         """
-        colour, levels = self._latest, list(self._levels)
-        self._drop_pending()
+        colour, self._latest = self._latest, None
         if colour is None:
             return None
-        level = max(levels) if gap <= BEAT_GAP else sum(levels) / len(levels)
-        return replace(colour, brightness=level)
+        quick = max(self._cadence, self._fastest) <= BEAT_GAP
+        if quick:
+            level = max(self._levels)
+            if self._shown is not None and not self._is_brighter(colour, level):
+                level = self._levels[-1]
+        else:
+            level = sum(self._levels) / len(self._levels)
+        colour = replace(colour, brightness=level)
+        if gap < REFRESH and not self._is_noticeable(colour):
+            if quick:
+                self._levels.clear()
+            return None
+        self._levels.clear()
+        return colour
+
+    def _is_brighter(self, colour: Colour, level: float) -> bool:
+        return level - self._shown.brightness >= RISE * max(colour.swing, MIN_SWING)
+
+    def _is_noticeable(self, colour: Colour) -> bool:
+        """Whether a colour differs visibly from what the light shows."""
+        if self._shown is None or self._is_brighter(colour, colour.brightness):
+            return True
+        fall = self._shown.brightness - colour.brightness
+        return fall >= FALL * max(colour.swing, MIN_SWING) or self._needs_colour(colour)
+
+    def _needs_colour(self, colour: Colour) -> bool:
+        """Whether the light should get its hue and saturation, whatever the brightness does."""
+        return False
 
     async def _send_loop(self) -> None:
         loop = asyncio.get_running_loop()
@@ -344,13 +392,16 @@ class Driver:
                 continue
             started = loop.time()
             failed = False
+            self._shown = colour
             try:
                 await self._command(self.async_send(colour))
             except Exception:
                 failed = True
+                self._shown = None
                 _LOGGER.debug("Send to %s failed", self.entity_id, exc_info=True)
             pause = self._pace(loop.time() - started, failed)
             due = loop.time() + pause
+            self._cadence = due - started
 
     async def _command(self, command: Awaitable[None]) -> None:
         """Send a command of ours, then repeat a "turn off" that came while it was on its way."""
@@ -491,6 +542,8 @@ class GenericLightDriver(Driver):
         self._colour = False
         self._effect_tries = 0
         self._effect_tried_at = 0.0
+        self._hue_shown: tuple[float, float] | None = None  # the last hue and saturation sent
+        self._hue_sent_at = 0.0
 
     def is_restored(self) -> bool:
         state, prior = self.hass.states.get(self.entity_id), self._prior
@@ -521,15 +574,38 @@ class GenericLightDriver(Driver):
             # Takes this update's slot; the colour follows in the next one.
             self._effect_tries += 1
             self._effect_tried_at = time.monotonic()
+            self._hue_shown = None
             await self._turn_on({ATTR_ENTITY_ID: self.entity_id, ATTR_EFFECT: EFFECT_OFF})
+            self._shown = None
             return
         data: dict[str, Any] = {
             ATTR_ENTITY_ID: self.entity_id,
             ATTR_BRIGHTNESS: max(1, round(colour.brightness * 255)),
         }
-        if self._colour:
-            data[ATTR_HS_COLOR] = (colour.hue, colour.saturation * 100.0)
-        await self._turn_on(data)
+        # Many lights take brightness and colour as two commands, so a beat gets through sooner
+        # without a colour that is already there.
+        if self._needs_colour(colour):
+            self._hue_shown, self._hue_sent_at = _hs(colour), time.monotonic()
+            data[ATTR_HS_COLOR] = self._hue_shown
+        try:
+            await self._turn_on(data)
+        except Exception:
+            self._hue_shown = None
+            raise
+
+    def _drop_pending(self) -> None:
+        super()._drop_pending()
+        self._hue_shown = None
+
+    def _is_noticeable(self, colour: Colour) -> bool:
+        return super()._is_noticeable(colour) or self._must_end_effect()
+
+    def _needs_colour(self, colour: Colour) -> bool:
+        return self._colour and (
+            self._hue_shown is None
+            or _colour_distance(_hs(colour), self._hue_shown) >= COLOUR_STEP
+            or time.monotonic() - self._hue_sent_at >= REFRESH
+        )
 
     async def _turn_on(self, data: dict[str, Any]) -> None:
         await self.hass.services.async_call(

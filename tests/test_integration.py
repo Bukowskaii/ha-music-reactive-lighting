@@ -426,6 +426,12 @@ class _EffectLight:
         self.write()
 
 
+@pytest.fixture(autouse=True)
+def _send_every_update(monkeypatch):
+    """Send unchanged levels too, so that a command that should not be sent always shows up."""
+    monkeypatch.setattr(drivers, "REFRESH", 0)
+
+
 async def _play(hass, ws, first_id: int, frames: int) -> None:
     for n in range(frames):
         await ws.send_json({"id": first_id + n, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
@@ -454,8 +460,37 @@ async def test_effect_ends_for_the_music_and_is_put_back(hass, hass_ws_client, m
     assert light.mode == effect
 
 
+async def test_a_steady_sound_needs_few_commands(hass, light, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(drivers, "REFRESH", 5.0)
+    on, _ = light
+    await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await _play(hass, ws, 2, 20)
+    assert 1 <= len(on) <= 2
+
+
+async def test_a_light_that_only_dims_gets_no_colour(hass, light, hass_ws_client):
+    on, _off = light
+    dims = {"supported_color_modes": ["brightness"], "color_mode": "brightness", "brightness": 100}
+    hass.states.async_set(LIGHT, "on", dims)
+    await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await _play(hass, ws, 2, 10)
+    assert on[-1].data["brightness"] == 255
+    await ws.send_json({"id": 50, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await hass.async_block_till_done()
+    assert on[-1].data["brightness"] == 100
+    assert not any("hs_color" in call.data for call in on)
+
+
 async def test_effect_is_ended_again_if_the_light_missed_it(hass, hass_ws_client, monkeypatch):
     monkeypatch.setattr(drivers, "EFFECT_RETRY", 0.2)
+    monkeypatch.setattr(drivers, "REFRESH", 5.0)  # it must not wait for the next refresh
     light = _EffectLight(hass, "Scene")
     light.lose_offs = 1
     await light.setup()

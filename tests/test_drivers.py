@@ -58,6 +58,7 @@ async def driver(hass, monkeypatch):
     monkeypatch.setattr(drivers, "MAX_INTERVAL", 0.4)
     monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.01)
     monkeypatch.setattr(drivers, "RESTORE_SETTLE", 0.05)
+    monkeypatch.setattr(drivers, "REFRESH", 0)  # send every update, so that pacing shows
     hass.states.async_set(LIGHT, "on")
     driver = FakeDriver(hass, rate=20)
     driver.start()
@@ -70,11 +71,200 @@ async def test_an_update_shows_the_loudest_moment_or_the_average_when_updates_ar
     hass.states.async_set(LIGHT, "on")
     driver = FakeDriver(hass, rate=5)
     driver._sender = asyncio.current_task()  # as if it were sending: levels add up
-    for gap, expected in ((0.2, 0.9), (0.5, 0.4)):
+    for interval, expected in ((0.2, 0.9), (0.5, 0.4)):
+        driver._cadence = interval
         for hue, level in ((10, 0.1), (20, 0.9), (30, 0.2)):
             driver.update(Colour(hue, 1, level))
-        assert driver._take(gap) == Colour(30, 1, pytest.approx(expected))
-        assert driver._take(gap) is None
+        assert driver._take(interval) == Colour(30, 1, pytest.approx(expected))
+        assert driver._take(interval) is None
+
+
+@pytest.fixture
+async def showing(hass):
+    """A driver whose light shows half brightness."""
+    hass.states.async_set(LIGHT, "on")
+    driver = FakeDriver(hass, rate=5)
+    driver._sender = asyncio.current_task()
+    driver._shown = Colour(0, 1, 0.5)
+    return driver
+
+
+@pytest.mark.parametrize(
+    ("levels", "swing", "expected"),
+    [
+        ((0.55, 0.45), 1.0, None),  # nobody would notice
+        ((0.7, 0.5), 1.0, 0.7),  # a beat, even if it is over already
+        ((0.55, 0.3), 1.0, 0.3),  # after a beat, down to where the music is now
+        ((0.55, 0.5), 0.2, 0.55),  # a beat on a light that is only allowed small changes
+        ((0.5, 0.5), 0.0, None),  # fixed brightness
+    ],
+)
+async def test_only_changes_worth_seeing_are_sent(showing, levels, swing, expected):
+    for level in levels:
+        showing.update(Colour(0, 1, level, swing))
+    sent = showing._take(0.2)
+    assert (sent and sent.brightness) == expected
+
+
+async def test_a_level_that_was_skipped_does_not_come_back_later(showing):
+    showing.update(Colour(0, 1, 0.6))
+    assert showing._take(0.2) is None
+    showing.update(Colour(0, 1, 0.3))
+    assert showing._take(0.2).brightness == 0.3
+
+
+async def test_swells_on_a_slow_light_add_up_until_they_show(showing):
+    showing._cadence = 0.5
+    for level, expected in ((0.6, None), (0.7, None), (0.8, 0.7)):
+        showing.update(Colour(0, 1, level))
+        sent = showing._take(0.5)
+        assert (sent and sent.brightness) == (expected and pytest.approx(expected))
+
+
+async def test_a_light_with_slow_commands_follows_the_average(driver, monkeypatch):
+    monkeypatch.setattr(drivers, "SLOW_COMMAND", 0.5)
+    monkeypatch.setattr(drivers, "BEAT_GAP", 0.08)
+    driver.delay = 0.1  # too slow for beats, but not struggling
+    for n in range(80):
+        driver.update(Colour(0, 1, 0.9 if n % 10 == 0 else 0.1))
+        await asyncio.sleep(0.01)
+    assert len(driver.sent) >= 5
+    assert max(level for _, level in driver.sent[2:]) < 0.5
+
+
+async def test_a_retry_after_a_rest_follows_the_average(driver, monkeypatch):
+    monkeypatch.setattr(drivers, "BEAT_GAP", 0.12)
+    driver.delay, driver.fail = 0.04, True  # answers in time, but then has to rest for 0.1 s
+    driver.update(Colour(0, 1, 0.1))
+    await asyncio.sleep(0.01)
+    for level in (0.9, 0.1, 0.1, 0.1):
+        driver.update(Colour(0, 1, level))
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.12)
+    assert driver.sent[1][1] == pytest.approx(0.3)
+
+
+async def test_an_unchanged_light_is_refreshed_now_and_then(hass, driver, monkeypatch):
+    monkeypatch.setattr(drivers, "REFRESH", 0.2)
+    loop = asyncio.get_running_loop()
+    end = loop.time() + 1
+    while loop.time() < end:
+        driver.update(Colour(0, 1, 0.5))
+        await asyncio.sleep(0.01)
+    assert 4 <= len(driver.sent) <= 6  # 20 at the full rate
+
+
+async def test_a_beat_after_a_quiet_moment_goes_out_at_once(driver, monkeypatch):
+    monkeypatch.setattr(drivers, "REFRESH", 1.0)
+    driver.rate = 2.9
+    driver._interval = 1 / 2.9
+    loop = asyncio.get_running_loop()
+    for _ in range(50):
+        driver.update(Colour(0, 1, 0.2))
+        await asyncio.sleep(0.01)
+    assert len(driver.sent) == 1
+    beat = loop.time()
+    driver.update(Colour(0, 1, 0.9))
+    await asyncio.sleep(0.05)
+    assert driver.sent[-1] == (pytest.approx(beat, abs=0.03), 0.9)
+
+
+async def test_quick_beats_still_keep_to_the_rate(driver, monkeypatch):
+    monkeypatch.setattr(drivers, "REFRESH", 1.0)
+    for n in range(100):
+        driver.update(Colour(0, 1, 0.2 + 0.7 * (n % 2)))
+        await asyncio.sleep(0.01)
+    assert len(driver.sent) >= 12
+    assert min(driver.gaps()) >= 0.045
+
+
+async def test_a_failed_update_is_sent_again(driver, monkeypatch):
+    monkeypatch.setattr(drivers, "REFRESH", 1.0)
+    driver.fail = True
+    driver.update(Colour(0, 1, 0.5))
+    await asyncio.sleep(0.05)
+    driver.fail = False
+    for _ in range(20):
+        driver.update(Colour(0, 1, 0.5))
+        await asyncio.sleep(0.01)
+    assert len(driver.sent) == 2
+
+
+@pytest.fixture
+async def desk(hass):
+    """A started driver for a colour light, and the calls it makes."""
+    calls = []
+    hass.services.async_register("light", "turn_on", lambda call: calls.append(dict(call.data)))
+    hass.states.async_set(LIGHT, "on", {"supported_color_modes": ["hs"]})
+    driver = drivers.GenericLightDriver(hass, LIGHT, 20)
+    driver.start()
+    yield driver, calls
+    driver._restore = lambda: asyncio.sleep(0)
+    await driver.stop()
+    if driver._verify_task:
+        driver._verify_task.cancel()
+
+
+async def _hold(driver, seconds, level=0.5):
+    for _ in range(round(seconds / 0.01)):
+        driver.update(Colour(0, 1, level))
+        await asyncio.sleep(0.01)
+
+
+async def test_a_light_switched_off_and_on_gets_everything_again(hass, desk):
+    driver, calls = desk
+    await _hold(driver, 0.2)
+    assert len(calls) == 1
+    hass.states.async_set(LIGHT, "off", {"supported_color_modes": ["hs"]})
+    hass.states.async_set(LIGHT, "on", {"supported_color_modes": ["hs"]})  # in its own white
+    await hass.async_block_till_done()
+    await _hold(driver, 0.2)
+    assert len(calls) == 2
+    assert {"brightness", "hs_color"} <= calls[1].keys()
+
+
+async def test_a_quick_off_and_on_the_hub_never_reported_counts_too(hass, desk):
+    driver, calls = desk
+    hass.services.async_register("light", "turn_off", lambda call: None)
+    await _hold(driver, 0.2)
+    calls.clear()
+    for service in ("turn_off", "turn_on"):
+        await hass.services.async_call("light", service, {"entity_id": LIGHT}, blocking=True)
+    assert calls.pop() == {"entity_id": [LIGHT]} or not calls
+    await _hold(driver, 0.2)
+    assert len(calls) == 1
+    assert {"brightness", "hs_color"} <= calls[0].keys()
+
+
+async def test_beats_do_not_put_off_the_colour_refresh(desk, monkeypatch):
+    monkeypatch.setattr(drivers, "REFRESH", 0.4)
+    driver, calls = desk
+    await _hold(driver, 0.3)
+    await _hold(driver, 0.25, 0.9)  # a beat just before the colour is due
+    assert ["hs_color" in call for call in calls] == [True, False, True]
+
+
+async def test_colour_is_left_out_while_it_barely_changes(hass, monkeypatch):
+    calls = []
+    hass.services.async_register("light", "turn_on", lambda call: calls.append(dict(call.data)))
+    hass.states.async_set(LIGHT, "on", {"supported_color_modes": ["hs"]})
+    driver = drivers.GenericLightDriver(hass, LIGHT, 5)
+    driver.read_prior()
+    await driver.async_prepare()
+
+    async def send(hue, level):
+        calls.clear()
+        await driver.async_send(Colour(hue, 1, level))
+        return "hs_color" in calls[0], calls[0]["brightness"]
+
+    assert await send(0, 0.2) == (True, 51)
+    assert await send(2, 1.0) == (False, 255)  # a beat
+    assert await send(20, 0.2) == (True, 51)  # the hue moved
+    assert await send(20, 1.0) == (False, 255)
+    driver._drop_pending()  # it went off or offline, and may have lost the colour
+    assert await send(20, 1.0) == (True, 255)
+    monkeypatch.setattr(drivers, "REFRESH", 0.0)
+    assert await send(20, 1.0) == (True, 255)
 
 
 async def test_a_quick_light_gets_the_full_rate(driver):

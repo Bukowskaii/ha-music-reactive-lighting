@@ -84,7 +84,7 @@ Open the light's entry under **Devices & services â†’ Music Reactive Lighting â†
 | Minimum / maximum brightness | 15 % / 100 % | Brightness range used while music plays |
 | Saturation | 100 % | Lower for pastel colours |
 | Beat boost | 0 % | Extra flash on each detected beat (the analysis already follows hits) |
-| Maximum updates per second | 0 (auto) | Auto = 5; you can set 1 to 10. When updates are at most about a third of a second apart, each one shows the loudest moment since the last, which catches most beats; otherwise it shows the average. Updates slow down by themselves when commands take long or fail, or the light drops offline |
+| Maximum updates per second | 0 (auto) | Auto = 5; you can set 1 to 10. A light only gets an update when the music has changed enough to see, or after a second without one if the light is free, so a beat rarely has to wait for a turn. When updates are more than about a third of a second apart, they follow the average loudness instead of single beats. Updates slow down by themselves when commands take long or fail, or the light drops offline |
 | Enabled | on | Whether this light takes part |
 
 Each enrolled light also gets entities you can put on a dashboard or use in automations:
