@@ -23,8 +23,12 @@ has acted on it, so a light that merely lags can't be noticed: lower the setting
 
 ## 2. Install the integration
 
-**HACS:** add `https://github.com/Bukowskaii/ha-music-reactive-lighting` as a custom repository
-(category *Integration*), install **Music Reactive Lighting**, and restart Home Assistant.
+**Marketplace** (Home Assistant 2026.11 or newer): open **Settings → Marketplace**, search for
+**Music Reactive Lighting** and select **Install**, or [go straight to it](https://my.home-assistant.io/redirect/marketplace_repository/?owner=Bukowskaii&repository=ha-music-reactive-lighting&category=integration).
+Restart Home Assistant if it asks you to.
+
+**HACS** (Home Assistant 2026.10 or older): search for **Music Reactive Lighting** in HACS, download it,
+and restart Home Assistant.
 
 **Manually:** copy `custom_components/music_reactive` into your Home Assistant
 `config/custom_components/` folder and restart.

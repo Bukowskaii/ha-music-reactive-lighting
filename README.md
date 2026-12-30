@@ -7,7 +7,7 @@
 [![Ko-Fi](https://img.shields.io/badge/Ko--fi-F16061?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/bukowskaii)
 [![Tests](https://img.shields.io/github/actions/workflow/status/Bukowskaii/ha-music-reactive-lighting/tests.yml?branch=main&style=for-the-badge&logo=github&label=Tests)](https://github.com/Bukowskaii/ha-music-reactive-lighting/actions/workflows/tests.yml)
 [![Release](https://img.shields.io/github/v/release/Bukowskaii/ha-music-reactive-lighting?style=for-the-badge&logo=github&label=Release)](https://github.com/Bukowskaii/ha-music-reactive-lighting/releases/latest)
-[![HACS](https://img.shields.io/badge/HACS-Custom-41BDF5?style=for-the-badge&logo=homeassistantcommunitystore&logoColor=white)](#1-the-integration)
+[![HACS](https://img.shields.io/badge/HACS-Default-41BDF5?style=for-the-badge&logo=homeassistantcommunitystore&logoColor=white)](#1-the-integration)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
 
 </div>
@@ -32,9 +32,14 @@ and troubleshooting. The short version:
 
 ### 1. The integration
 
-Until it's in the default catalog, add this repository as a custom repository in HACS
-(category *Integration*), install **Music Reactive Lighting** and restart Home Assistant.
-Or copy `custom_components/music_reactive` into your `config/custom_components/`.
+In Home Assistant, open **Settings → Marketplace**, search for **Music Reactive Lighting** and select
+**Install**, or go straight there:
+
+[![Open Music Reactive Lighting in the Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=Bukowskaii&repository=ha-music-reactive-lighting&category=integration)
+
+Restart Home Assistant if it asks you to. On Home Assistant 2026.10 or older, search for it in
+[HACS](https://www.hacs.xyz/docs/use/) instead, download it and restart. Or copy
+`custom_components/music_reactive` into your `config/custom_components/` and restart.
 
 Then **Settings → Devices & services → Add integration → Music Reactive Lighting** and pick a
 light. Add it once per light you want to follow the music.
