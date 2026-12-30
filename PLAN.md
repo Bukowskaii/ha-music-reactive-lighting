@@ -172,7 +172,8 @@ does it stop the session after N s below the RMS floor.
 
 - Not a Supervisor add-on. No phone client in v1. No Spotify API dependency.
 - Future: a Tuya fast path (≤10 updates/s), only through a **public action in a Tuya Local release**
-  that accepts music data. Nothing suitable exists as of Tuya Local 2026.12.1. Conditions:
+  that accepts music data. As of Tuya Local 2026.12.1, a few device configs offer it as a text entity
+  (`text.set_value`); the reference fan's doesn't, and it is untested. Conditions:
   - Restore only what was read: if the mode could not be read, leave it alone; otherwise put back
     exactly that value, including `music`.
   - Camera-test DP 28 (`control_data`) with the DP 27 frame format first. If it drives colour and
@@ -194,7 +195,7 @@ system output), silence threshold.
 | Light scope | every HA light through `light.turn_on` | broad appeal; public API only |
 | Tuya fast path | removed in 0.2.0 | HACS review 2026-12-29: it drove tuya_local's private connection, which any Tuya Local release can break; may return through a public action (§11) |
 | Default rate | 5/s (was 2/s) | camera test 2026-12-29: at 2/s none of three lights (Hue, IKEA, Tuya) showed the beat; Hue takes about 0.2 s per command, so more doesn't help it |
-| Brightness of an update | loudest since the last one; the average if that was over 0.35 s ago | 219 bass hits of recorded music: at 5/s loudest shows 96 % of them, newest 75 %; at 2/s none shows hits, and the average follows the swells best |
+| Brightness of an update | loudest since the last look, or the newest if that isn't visibly brighter; the average for a light that needs longer than 0.35 s between updates | 219 bass hits of recorded music: at 5/s loudest shows 96 % of them, newest 75 %; at 2/s none shows hits, and the average follows the swells best |
 | When to send | when brightness moves by about 1/8 of its range or the colour visibly shifts, or after 1 s without an update if the light is free (§6.6); colour only if it moved or is over 1 s old | camera test 2026-12-29, same recorded music, against a fixed 5/s: a Hue bulb over ZHA shows 54 % of hits within 0.2 s instead of 37 %, with a third fewer commands; delay 0.34 s instead of 0.51 s on IKEA over Matter, where the back-off cut the rate by a further third in two of three passes; inconclusive on the Tuya fan. Results vary by 10–20 points between runs. Many lights take colour and brightness as two commands |
 | Predicting beats | not used | same test: about a third of the predicted flashes were off the beat |
 | Lights that are off | left off | HA doesn't report their colour or brightness, so it could not be put back; they would come on in the music's colour the next time (user, 2026-12-29) |

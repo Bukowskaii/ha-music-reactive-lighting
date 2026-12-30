@@ -12,7 +12,8 @@ This walks through everything from a fresh install to lights following your musi
 
 ## 1. Get your lights into Home Assistant
 
-The integration drives lights that are **already in Home Assistant**. Any `light` entity works.
+The integration drives lights that are **already in Home Assistant**. Any `light` entity that can dim
+works. Lights without colour follow the music with their brightness only.
 Each one is driven through Home Assistant's ordinary light actions, up to 5 times a second by default.
 You can change that with **Maximum updates per second** in its settings (1 to 10).
 
@@ -99,6 +100,10 @@ in Home Assistant while the music plays, it stays off. With a wall switch, remot
 light that reports slowly can come back on, because the next update may go out before Home Assistant
 knows; turn it off in Home Assistant instead. After you turn a light off during the music, it may
 still have the music's colour the next time it comes on.
+
+For up to a minute after the music ends, the integration checks that each light really went back, and
+sends its earlier look again if not. A change made with a wall dimmer, remote or another app in the first
+seconds can be undone by that, because it looks the same as a light that missed the message.
 
 Because **Follow music** is an ordinary switch, automations can decide when lights react: for
 example turn it off when a game starts, or only turn it on in the evening. If you prefer lights

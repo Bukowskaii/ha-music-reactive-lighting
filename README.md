@@ -14,9 +14,11 @@
 
 A small client on your desktop listens to system audio and boils it down to an intensity and
 colour about 20 times a second. A Home Assistant custom integration turns those frames into light
-commands. It works with any light in Home Assistant, at up to 5 updates per second by default.
+commands, up to 5 per second by default. It works with any light in Home Assistant that can dim; colour
+lights also change colour.
 
-> Status: **0.2.0, early.** Tested against IKEA lights over Matter and HA's test harness.
+> Status: **0.2.0, early.** Tested on IKEA lights over Matter, a Hue bulb over Zigbee (ZHA), a Tuya
+> ceiling fan's light and HA's test harness.
 > See [PLAN.md](PLAN.md) for the design.
 
 ```
@@ -58,9 +60,10 @@ in music mode through pauses between songs (they rest at their minimum brightnes
 to exactly how they were when you turn a light's **Follow music** switch off, stop the client, or
 if it disconnects.
 
-Music never turns a light on. A light that is off joins a few seconds after you turn it on, and one
-you turn off while the music plays stays off, so it is not put back. A group counts as on while any of its lights is on,
-and then the music lights all of them.
+Music never turns a light on. A light that is off joins a few seconds after you turn it on. One you turn
+off in Home Assistant while the music plays stays off, but may still have the music's colour the next
+time it comes on ([wall switches and remotes](docs/setup.md#5-run-it) can be slower to register). A group
+counts as on while any of its lights is on, and then the music lights all of them.
 
 | Platform | Audio capture |
 |---|---|
@@ -84,7 +87,7 @@ Open the light's entry under **Devices & services â†’ Music Reactive Lighting â†
 | Minimum / maximum brightness | 15 % / 100 % | Brightness range used while music plays |
 | Saturation | 100 % | Lower for pastel colours |
 | Beat boost | 0 % | Extra flash on each detected beat (the analysis already follows hits) |
-| Maximum updates per second | 0 (auto) | Auto = 5; you can set 1 to 10. A light only gets an update when the music has changed enough to see, or after a second without one if the light is free, so a beat rarely has to wait for a turn. When updates are more than about a third of a second apart, they follow the average loudness instead of single beats. Updates slow down by themselves when commands take long or fail, or the light drops offline |
+| Maximum updates per second | 0 (auto) | Auto = 5; you can set 1 to 10. A light only gets an update when the music has changed enough to see, or after a second without one if the light is free, so a beat rarely has to wait for a turn. A light that can't be updated about three times a second follows the average loudness instead of single beats. Updates slow down by themselves when commands take long or fail, or the light drops offline |
 | Enabled | on | Whether this light takes part |
 
 Each enrolled light also gets entities you can put on a dashboard or use in automations:
