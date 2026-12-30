@@ -163,8 +163,12 @@ class Driver:
         self._off_until = 0.0  # someone is turning the light off: send nothing until then
         self._off_again: float | None = None  # the fade of that call, if ours may land after it
         self._sending = False
+        self._idle = asyncio.Event()  # no command of ours is on its way
+        self._idle.set()
         self._context = Context()  # tells our own commands from other people's
-        self._unsubs: list[CALLBACK_TYPE] = []
+        self._unsub_calls: CALLBACK_TYPE | None = None
+        self._unsub_state: CALLBACK_TYPE | None = None
+        self._enrolled = True
         self._wake = asyncio.Event()
         self._sender: asyncio.Task | None = None
         self._started: asyncio.Task | None = None
@@ -173,6 +177,7 @@ class Driver:
         self._prior: Any = None
         self._previous: Driver | None = None
         self._restored_at = 0.0
+        self._new_look = False  # someone else has turned the light on since our last restore
         self._verify_task: asyncio.Task | None = None
         self._stop_task: asyncio.Task | None = None
         self._halt = asyncio.Event()
@@ -206,6 +211,7 @@ class Driver:
         if (service == SERVICE_TURN_ON and not dark) or (service == SERVICE_TOGGLE and not self._is_on()):
             self._off_until, self._off_again = 0.0, None
             self._restored_at = 0.0  # it may have a new look now
+            self._new_look = True
             return
         fade = 0.0
         with contextlib.suppress(TypeError, ValueError):
@@ -251,6 +257,22 @@ class Driver:
     def _may_send(self) -> bool:
         return self._is_on() and time.monotonic() >= self._off_until
 
+    @callback
+    def listen(self) -> None:
+        """Hear when someone turns the light off, also before the music starts."""
+        self._enrolled = True
+        if self._unsub_calls is None:
+            self._unsub_calls = self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._service_called)
+
+    @callback
+    def release(self) -> None:
+        """The light is no longer enrolled: stop listening, once a restore has been checked."""
+        self._enrolled = False
+        if self._previous is not None:
+            self._previous.release()
+        if all(task is None or task.done() for task in (self._stop_task, self._verify_task)):
+            self._unsubscribe()
+
     def start(self, previous: Driver | None = None) -> None:
         """Capture the light's state and begin sending, in the background.
 
@@ -258,6 +280,9 @@ class Driver:
         HA may still show music colours, so the state it captured is taken over instead.
         """
         self._previous = previous
+        if previous is not None:
+            self._off_until = previous._off_until
+        self.listen()
         # In the background: a light may stay off for hours, and HA waits for ordinary tasks.
         self._started = self.hass.async_create_background_task(
             self._async_start(), f"music_reactive start {self.entity_id}"
@@ -266,14 +291,11 @@ class Driver:
     def _inherit(self) -> bool:
         """Take over the previous driver's captured state if HA's own may be out of date."""
         previous = self._previous
-        while previous is not None and not previous._captured:
-            previous = previous._previous
         if previous is None or time.monotonic() - previous._restored_at > RESTORE_SETTLE:
             return False
         if type(previous) is not type(self):
             return False
         self._prior = previous._prior
-        self._off_until = previous._off_until
         return True
 
     def _is_on(self) -> bool:
@@ -281,18 +303,26 @@ class Driver:
         return state is not None and state.state == STATE_ON
 
     async def _async_start(self) -> None:
-        if self._previous is not None and self._previous._stop_task is not None:
-            await asyncio.wait([self._previous._stop_task])
         previous = self._previous
-        while previous is not None:
+        if previous is not None:
+            if previous._stop_task is not None:
+                await asyncio.wait([previous._stop_task])
+            if not previous._captured:
+                # It never touched the light, so only the one before it matters (if any).
+                previous._unsubscribe()
+                previous = self._previous = previous._previous
+        if previous is not None:
+            await previous._idle.wait()  # its restore must not land after what we or others do next
+        if self._stopped:
+            return  # and leave the check of that restore running
+        if previous is not None:
             if previous._verify_task is not None:
                 previous._verify_task.cancel()
             previous._unsubscribe()
-            previous = previous._previous
         waited = was_off = False
-        while not self._stopped and (waited or not self._is_on()):
-            waited = not self._is_on()
-            was_off |= waited and self.available
+        while not self._stopped and (waited or not self._may_send()):
+            waited = not self._may_send()
+            was_off |= self.available and not self._is_on()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._halt.wait(), ON_POLL if waited else ON_SETTLE)
         if self._stopped:
@@ -303,10 +333,9 @@ class Driver:
         self._previous = None
         await self.async_prepare()
         if not self._stopped:
-            self._unsubs = [
-                async_track_state_change_event(self.hass, [self.entity_id], self._state_changed),
-                self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._service_called),
-            ]
+            self._unsub_state = async_track_state_change_event(
+                self.hass, [self.entity_id], self._state_changed
+            )
             self._sender = self.hass.async_create_background_task(
                 self._send_loop(), f"music_reactive sender {self.entity_id}"
             )
@@ -406,12 +435,16 @@ class Driver:
     async def _command(self, command: Awaitable[None]) -> None:
         """Send a command of ours, then repeat a "turn off" that came while it was on its way."""
         self._sending = True
+        self._idle.clear()
         try:
             await command
         finally:
             self._sending = False
-            if self._off_again is not None:
-                await self._turn_off_again()
+            try:
+                if self._off_again is not None:
+                    await self._turn_off_again()
+            finally:
+                self._idle.set()
 
     async def _turn_off_again(self) -> None:
         """Repeat someone's "turn off" that a command of ours may have undone."""
@@ -426,8 +459,17 @@ class Driver:
             _LOGGER.debug("Could not turn %s off again", self.entity_id, exc_info=True)
 
     def _unsubscribe(self) -> None:
-        while self._unsubs:
-            self._unsubs.pop()()
+        self._enrolled = False
+        self._rest()
+
+    def _rest(self) -> None:
+        """Done with the light. Until the next driver takes over, only listen for it being turned off."""
+        if self._unsub_state is not None:
+            self._unsub_state()
+            self._unsub_state = None
+        if not self._enrolled and self._unsub_calls is not None:
+            self._unsub_calls()
+            self._unsub_calls = None
 
     def _pace(self, took: float, failed: bool) -> float:
         """How long to wait after a command that took `took` seconds."""
@@ -459,14 +501,17 @@ class Driver:
                 self._sender.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await self._sender
-        if not self._captured:
-            return  # never touched the light
         if self.available and not self._is_on():
             # Music never turns a light off, so someone did. Restoring would turn it back on.
-            self._unsubscribe()
+            self._off_until = 0.0
+            self._rest()
             return
+        if not self._captured:
+            self._rest()
+            return  # never touched the light
         if time.monotonic() < self._off_until:
             self._restored_at = self._off_until  # on its way off; restored below if that fails
+            self._new_look = False
         else:
             await self._restore()
         self._verify_task = self.hass.async_create_background_task(
@@ -474,11 +519,12 @@ class Driver:
         )
 
     async def _restore(self) -> None:
+        self._new_look = False
         try:
             await self._command(self.async_restore())
         except Exception:
             _LOGGER.exception("Could not restore %s", self.entity_id)
-        self._restored_at = time.monotonic()
+        self._restored_at = 0.0 if self._new_look else time.monotonic()
 
     async def _verify_restore(self) -> None:
         """Send the restore again if the light missed it (dropped command, or it was offline)."""
@@ -487,13 +533,15 @@ class Driver:
             # Keep watching for as long as the next session may take over the captured look.
             await asyncio.sleep(max(0.0, self._restored_at + RESTORE_SETTLE - time.monotonic()))
         finally:
-            self._unsubscribe()
+            self._rest()
 
     async def _async_verify_restore(self) -> None:
         deadline = time.monotonic() + RESTORE_VERIFY
         retries = matches = 0
         while matches < 2 and time.monotonic() < deadline:
             await asyncio.sleep(RESTORE_CHECK)
+            if self._new_look:
+                return  # someone has changed the light since
             if time.monotonic() < self._off_until:
                 matches, deadline = 0, self._off_until + RESTORE_VERIFY
                 continue

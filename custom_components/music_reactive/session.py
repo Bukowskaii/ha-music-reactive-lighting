@@ -36,6 +36,22 @@ def _stopped_drivers(hass: HomeAssistant) -> dict[str, Driver]:
     return hass.data[DOMAIN].setdefault("stopped", {})
 
 
+@callback
+def watch_light(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Notice when an enrolled light is being turned off, so that music starting then won't undo it."""
+    stopped = _stopped_drivers(hass)
+    if entry.entry_id not in stopped:
+        stopped[entry.entry_id] = make_driver(hass, entry)
+    stopped[entry.entry_id].listen()
+
+
+@callback
+def release_light(hass: HomeAssistant, entry_id: str) -> None:
+    """The reverse of watch_light. The driver is kept, in case the light is only being reloaded."""
+    if (driver := _stopped_drivers(hass).get(entry_id)) is not None:
+        driver.release()
+
+
 def make_driver(hass: HomeAssistant, entry: ConfigEntry) -> Driver:
     """Create the driver for an enrolled light."""
     return GenericLightDriver(hass, entry.data[CONF_LIGHT], _rate(entry))
