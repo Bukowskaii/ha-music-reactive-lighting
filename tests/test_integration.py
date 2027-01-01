@@ -1,11 +1,20 @@
 """Config flow, options and the websocket session against a plain HA light."""
 
 import asyncio
+import base64
+import contextlib
+import io
+import threading
+import zipfile
+from datetime import timedelta
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from homeassistant import config_entries
 from homeassistant.core import Context, HomeAssistant, ServiceCall
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -14,8 +23,13 @@ from homeassistant.helpers import label_registry as lr
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.music_reactive import drivers
+from custom_components.music_reactive import drivers, session
+from custom_components.music_reactive.colour import Frame
 from custom_components.music_reactive.const import DEFAULT_OPTIONS, DOMAIN
+from custom_components.music_reactive.songs import Export, Imported, Piece, write_song
+from custom_components.music_reactive.store import get_store
+
+from .test_songs import _song
 
 LIGHT = "light.desk"
 
@@ -1144,3 +1158,785 @@ async def test_music_colour_light_sets_static_colour(hass):
     await hass.services.async_call("light", "turn_off", {"entity_id": colour}, blocking=True)
     await hass.async_block_till_done()
     assert entry.options["mode"] == "frequency"
+
+
+GENERAL_SWITCH = "switch.music_reactive_general_settings_send_known_songs_early"
+
+
+UNTITLED_SWITCH = "switch.music_reactive_general_settings_also_save_sound_without_a_title"
+
+
+async def _general_menu(hass, choice: str):
+    """Open the options of the general entry and pick one of the menu."""
+    entry = session.general_entry(hass)
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    assert flow["type"] is FlowResultType.MENU
+    return await hass.config_entries.options.async_configure(flow["flow_id"], {"next_step_id": choice})
+
+
+async def _wait_for(hass, condition, seconds: float = 1.0) -> float:
+    """Wait until the condition holds. Returns how long that took."""
+    loop = asyncio.get_running_loop()
+    begin = loop.time()
+    while not condition():
+        assert loop.time() - begin < seconds
+        await asyncio.sleep(0.005)
+    return loop.time() - begin
+
+
+async def test_general_settings_are_added_once_and_reach_the_client(hass, light, hass_ws_client):
+    await _setup(hass)
+    second = MockConfigEntry(domain=DOMAIN, data={"light": "light.b"}, unique_id="light.b", title="B")
+    second.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(second.entry_id)
+    await hass.async_block_till_done()
+    general = [e for e in hass.config_entries.async_entries(DOMAIN) if e.unique_id == "general"]
+    assert len(general) == 1
+    assert hass.states.get(GENERAL_SWITCH).state == "on"
+
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    result = (await ws.receive_json())["result"]
+    assert result["lights"] == [LIGHT, "light.b"]  # the general entry isn't a light
+    assert (result["known_songs"], result["max_ahead"]) == (True, 0.5)
+
+    await hass.services.async_call("switch", "turn_off", {"entity_id": GENERAL_SWITCH}, blocking=True)
+    msg = await ws.receive_json()
+    assert (msg["id"], msg["event"]) == (1, {"known_songs": False})
+    assert hass.states.get(GENERAL_SWITCH).state == "off"
+    await ws.send_json({"id": 2, "type": "music_reactive/start"})
+    assert (await ws.receive_json())["event"] == {"ended": "replaced"}
+    assert (await ws.receive_json())["result"]["known_songs"] is False
+
+    # the same setting in the entry's options
+    flow = await _general_menu(hass, "general")
+    await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"known_songs": True, "save_untitled": True}
+    )
+    assert (await ws.receive_json())["event"] == {"known_songs": True}
+    assert hass.states.get(GENERAL_SWITCH).state == "on"
+    assert hass.states.get(UNTITLED_SWITCH).state == "on"
+
+    assert await hass.config_entries.async_unload(general[0].entry_id)
+
+
+async def test_an_early_frame_is_held_until_the_lights_delay(hass, light, hass_ws_client):
+    on, _off = light
+    entry = await _setup(hass, {"min_brightness": 0})
+    number = "number.music_reactive_desk_light_delay"
+    assert hass.states.get(number).state == "200"
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    frame = {"type": "music_reactive/frame", "session_id": 1, "i": 0.0}
+    await ws.send_json({**frame, "id": 2, "l": 0.0})  # joins the session
+    await _wait_for(hass, lambda: len(on) == 1)
+    await asyncio.sleep(0.3)
+
+    await ws.send_json({**frame, "id": 3, "l": 1.0, "a": 0.5})
+    took = await _wait_for(hass, lambda: on[-1].data["brightness"] == 255)
+    assert 0.25 < took < 0.45  # 0.5 s early, and the light needs 0.2 s
+
+    await hass.services.async_call("number", "set_value", {"entity_id": number, "value": 450}, blocking=True)
+    assert entry.options["delay"] == 450
+    await asyncio.sleep(0.3)
+    await ws.send_json({**frame, "id": 4, "l": 0.5, "a": 0.5})
+    took = await _wait_for(hass, lambda: on[-1].data["brightness"] < 200)
+    assert took < 0.2
+
+
+async def test_an_early_frame_that_comes_after_a_later_one_is_dropped(hass, monkeypatch):
+    entry = SimpleNamespace(entry_id="desk", options={"delay": 200})
+    current = session.Session(hass, 1, "Desk", lambda reason: None, lambda event: None)
+    calls, applied = [], []
+    loop = SimpleNamespace(call_later=lambda wait, due: calls.append((wait, due)))
+    with monkeypatch.context() as patch:
+        patch.setattr(session, "time", SimpleNamespace(monotonic=lambda: 10.0))
+        patch.setattr(current, "hass", SimpleNamespace(loop=loop))
+        patch.setattr(current, "_apply", lambda entry, frame: applied.append(frame.intensity))
+        current._hold(entry, Frame(0.2, 0, False), 0.5)
+        current._hold(entry, Frame(0.1, 0, False), 0.4)
+        assert [wait for wait, _ in calls] == pytest.approx([0.3, 0.2])
+        for _, due in calls:  # the later one reaches the light first
+            due()
+        assert applied == [0.2]
+    current.end("stop")
+
+
+async def test_a_live_frame_drops_the_held_ones(hass, light, hass_ws_client):
+    on, _off = light
+    await _setup(hass, {"min_brightness": 0})
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    frame = {"type": "music_reactive/frame", "session_id": 1, "i": 0.0}
+    await ws.send_json({**frame, "id": 2, "l": 1.0, "a": 0.5})
+    await ws.send_json({**frame, "id": 3, "l": 0.2})  # it turned out to be another song
+    await _wait_for(hass, lambda: on)
+    await asyncio.sleep(0.6)
+    assert all(call.data["brightness"] < 60 for call in on)
+
+    # the end of the session drops them too
+    await ws.send_json({**frame, "id": 4, "l": 1.0, "a": 0.5})
+    await ws.send_json({"id": 5, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await asyncio.sleep(0.6)
+    assert all(call.data["brightness"] <= 100 for call in on)
+
+
+async def test_each_light_gets_the_frame_at_its_own_time(hass, light, hass_ws_client):
+    hass.states.async_set("light.b", "on", {"supported_color_modes": ["brightness"], "brightness": 100})
+    times: dict[str, float] = {}
+
+    async def turn_on(call: ServiceCall) -> None:
+        entity_id = call.data["entity_id"]
+        times.setdefault(entity_id if isinstance(entity_id, str) else entity_id[0], hass.loop.time())
+
+    hass.services.async_register("light", "turn_on", turn_on)
+    await _setup(hass, {"delay": 400})
+    second = MockConfigEntry(
+        domain=DOMAIN,
+        data={"light": "light.b"},
+        options={**DEFAULT_OPTIONS, "delay": 0},
+        unique_id="light.b",
+        title="B",
+    )
+    second.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(second.entry_id)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    begin = hass.loop.time()
+    await ws.send_json(
+        {"id": 2, "type": "music_reactive/frame", "session_id": 1, "i": 1.0, "l": 1.0, "b": True, "a": 0.5}
+    )
+    await _wait_for(hass, lambda: len(times) == 2)
+    assert 0.05 < times[LIGHT] - begin < 0.3
+    assert 0.4 < times["light.b"] - begin < 0.7
+    await _stop(hass, ws, 3)
+
+
+CALIBRATE = "switch.music_reactive_desk_calibrate"
+
+
+async def _switch(hass, state: str) -> None:
+    await hass.services.async_call("switch", f"turn_{state}", {"entity_id": CALIBRATE}, blocking=True)
+
+
+async def _calibrating(hass, ws) -> None:
+    """Start a session and calibrate the first light. The session has id 1, the client's answer id 90."""
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    turned_on = hass.async_create_task(_switch(hass, "on"))
+    assert (await ws.receive_json())["event"] == {"calibrate": True}
+    assert not turned_on.done()
+    await ws.send_json({"id": 90, "type": "music_reactive/calibrate", "session_id": 1, "active": True})
+    assert (await ws.receive_json())["success"]
+    await turned_on
+
+
+async def test_calibrating_needs_a_client_and_a_light_that_is_on(hass, light, hass_ws_client, monkeypatch):
+    await _setup(hass)
+    with pytest.raises(ServiceValidationError, match="Start mrl-client"):
+        await _switch(hass, "on")
+
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    hass.states.async_set(LIGHT, "off", {"supported_color_modes": ["hs"]})
+    with pytest.raises(ServiceValidationError, match="Turn the light on"):
+        await _switch(hass, "on")
+    hass.states.async_set(LIGHT, "on", {"supported_color_modes": ["hs"], "brightness": 100})
+
+    # an older client doesn't answer
+    monkeypatch.setattr(session, "CALIBRATION_ANSWER", 0.1)
+    with pytest.raises(HomeAssistantError, match="didn't answer"):
+        await _switch(hass, "on")
+    assert (await ws.receive_json())["event"] == {"calibrate": True}
+    assert (await ws.receive_json())["event"] == {"calibrate": False}
+
+    # a client that can't play the click says so
+    monkeypatch.setattr(session, "CALIBRATION_ANSWER", 5)
+    turned_on = hass.async_create_task(_switch(hass, "on"))
+    assert (await ws.receive_json())["event"] == {"calibrate": True}
+    await ws.send_json({"id": 2, "type": "music_reactive/calibrate", "session_id": 1, "active": False})
+    assert (await ws.receive_json())["success"]
+    with pytest.raises(HomeAssistantError, match="can't play the click"):
+        await turned_on
+
+    # it is switched off again before the client has answered
+    turned_on = hass.async_create_task(_switch(hass, "on"))
+    assert (await ws.receive_json())["event"] == {"calibrate": True}
+    await _switch(hass, "off")
+    assert (await ws.receive_json())["event"] == {"calibrate": False}
+    with pytest.raises(HomeAssistantError):
+        await turned_on
+
+    # the session ends while the switch waits
+    turned_on = hass.async_create_task(_switch(hass, "on"))
+    assert (await ws.receive_json())["event"] == {"calibrate": True}
+    await ws.send_json({"id": 3, "type": "music_reactive/stop", "session_id": 1})
+    with pytest.raises(HomeAssistantError, match="can't play the click"):
+        await turned_on
+    assert (await ws.receive_json())["success"]
+
+
+async def test_only_the_calibrated_light_flashes(hass, light, hass_ws_client):
+    calls: dict[str, list] = {LIGHT: [], "light.b": []}
+
+    async def turn_on(call: ServiceCall) -> None:
+        entity_id = call.data["entity_id"]
+        entity_id = entity_id if isinstance(entity_id, str) else entity_id[0]
+        calls[entity_id].append((hass.loop.time(), call.data.get("brightness")))
+        attrs = dict(hass.states.get(entity_id).attributes)
+        attrs["brightness"] = call.data.get("brightness", attrs.get("brightness"))
+        hass.states.async_set(entity_id, "on", attrs)
+
+    hass.services.async_register("light", "turn_on", turn_on)
+    hass.states.async_set("light.b", "on", {"supported_color_modes": ["brightness"], "brightness": 77})
+    # Follow music is off for the first light: it can still be calibrated.
+    await _setup(hass, {"enabled": False, "delay": 300, "min_brightness": 60})
+    second = MockConfigEntry(
+        domain=DOMAIN, data={"light": "light.b"}, options=DEFAULT_OPTIONS, unique_id="light.b", title="B"
+    )
+    second.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(second.entry_id)
+    ws = await hass_ws_client(hass)
+    await _calibrating(hass, ws)
+    frame = {"type": "music_reactive/frame", "session_id": 1}
+    flash = {**frame, "c": True}
+    await ws.send_json({**frame, "id": 91, "i": 0.7, "l": 0.7})  # music that was still on its way
+    await ws.send_json({**flash, "id": 92, "i": 0.0, "l": 0.0, "a": 0.001})
+    await _wait_for(hass, lambda: calls[LIGHT])
+    assert calls[LIGHT][0][1] == 26  # darker than the light's own minimum, so that the flash shows
+    await asyncio.sleep(0.3)
+
+    begin = hass.loop.time()
+    await ws.send_json({**flash, "id": 93, "i": 1.0, "l": 1.0, "a": 0.5})
+    await _wait_for(hass, lambda: calls[LIGHT][-1][1] == 255)
+    assert 0.15 < calls[LIGHT][-1][0] - begin < 0.35  # 0.5 s early, and the light needs 0.3 s
+    assert not calls["light.b"]
+
+    assert hass.states.get(CALIBRATE).state == "on"
+    await _switch(hass, "off")
+    assert hass.states.get(CALIBRATE).state == "off"
+    assert (await ws.receive_json())["event"] == {"calibrate": False}
+    await _wait_for(hass, lambda: calls[LIGHT][-1][1] == 100, 5)  # back to how it was
+    count = len(calls[LIGHT])
+    await ws.send_json({**flash, "id": 95, "i": 1.0, "l": 1.0, "a": 0.001})  # it had missed the end
+    await asyncio.sleep(0.2)
+    assert not calls["light.b"]
+    await ws.send_json({**frame, "id": 96, "i": 1.0, "l": 1.0})
+    await _wait_for(hass, lambda: calls["light.b"])  # and the music goes on with the other light
+    assert len(calls[LIGHT]) == count
+    await _stop(hass, ws, 97)
+
+
+async def test_a_slow_light_still_goes_dark_after_a_flash(hass, light, hass_ws_client):
+    levels = []
+
+    async def turn_on(call: ServiceCall) -> None:
+        levels.append(call.data.get("brightness"))
+        await asyncio.sleep(0.6 if len(levels) == 1 else 0.02)  # busy during the first flash
+
+    hass.services.async_register("light", "turn_on", turn_on)
+    await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await _calibrating(hass, ws)
+    flash = {"type": "music_reactive/frame", "session_id": 1, "c": True, "a": 0.001}
+    await ws.send_json({**flash, "id": 91, "i": 0.0, "l": 0.0})
+    await _wait_for(hass, lambda: levels)
+    for n in range(45):  # 0.5 s bright, then dark
+        level = float(n < 10)
+        await ws.send_json({**flash, "id": 92 + n, "i": level, "l": level})
+        await asyncio.sleep(0.05)
+    assert levels[1] > 100  # late, because the light was busy
+    assert levels[-1] == 26
+    await _stop(hass, ws, 200)
+
+
+async def test_calibrating_ends_a_while_after_the_last_change(hass, light, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(session, "CALIBRATION_TIME", 1.0)
+    entry = await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await _calibrating(hass, ws)
+    current = hass.data[DOMAIN]["session"]
+    await asyncio.sleep(0.5)
+    number = "number.music_reactive_desk_light_delay"
+    begin = hass.loop.time()
+    await hass.services.async_call("number", "set_value", {"entity_id": number, "value": 250}, blocking=True)
+    assert (await ws.receive_json())["event"] == {"calibrate": False}
+    assert 0.95 < hass.loop.time() - begin < 1.9  # and not 1 s after the start
+    assert current.calibrating is None
+    assert hass.states.get(CALIBRATE).state == "off"
+    assert entry.options["delay"] == 250
+
+    # the client gives up, for example because the speaker is gone
+    turned_on = hass.async_create_task(_switch(hass, "on"))
+    assert (await ws.receive_json())["event"] == {"calibrate": True}
+    answer = {"type": "music_reactive/calibrate", "session_id": 1}
+    await ws.send_json({**answer, "id": 91, "active": True})
+    assert (await ws.receive_json())["success"]
+    await turned_on
+    assert current.calibrating == entry.entry_id
+    await ws.send_json({**answer, "id": 92, "active": False})
+    assert (await ws.receive_json())["event"] == {"calibrate": False}
+    assert (await ws.receive_json())["success"]
+    assert current.calibrating is None
+    await ws.send_json({**answer, "id": 93, "session_id": 7, "active": True})
+    assert (await ws.receive_json())["error"]["code"] == "no_session"
+    await _stop(hass, ws, 94)
+
+
+async def test_removing_the_calibrated_light_lets_the_others_go_on(hass, light, hass_ws_client):
+    entry = await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await _calibrating(hass, ws)
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    assert (await ws.receive_json())["event"] == {"calibrate": False}
+    assert hass.data[DOMAIN]["session"].calibrating is None
+    await _stop(hass, ws, 91)
+
+
+async def test_removing_a_light_that_waits_for_the_click(hass, light, hass_ws_client):
+    entry = await _setup(hass)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "music_reactive/start"})
+    await ws.receive_json()
+    turned_on = hass.async_create_task(_switch(hass, "on"))
+    assert (await ws.receive_json())["event"] == {"calibrate": True}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with pytest.raises(HomeAssistantError):
+        await turned_on
+    assert (await ws.receive_json())["event"] == {"calibrate": False}
+    await ws.send_json({"id": 2, "type": "music_reactive/calibrate", "session_id": 1, "active": True})
+    assert (await ws.receive_json())["success"]
+    assert hass.data[DOMAIN]["session"].calibrating is None  # the answer came too late
+    await _stop(hass, ws, 3)
+
+
+class Computer:
+    """A client that sends sound, faster than it would be heard."""
+
+    def __init__(self, hass, ws, session_id: int) -> None:
+        self.hass, self.ws, self.session = hass, ws, session_id
+        self._id = session_id
+
+    @classmethod
+    async def connect(cls, hass, hass_ws_client, session_id: int = 1):
+        ws = await hass_ws_client(hass)
+        await ws.send_json({"id": session_id, "type": "music_reactive/start"})
+        assert (await ws.receive_json())["success"]
+        await hass.async_block_till_done()
+        return cls(hass, ws, session_id)
+
+    async def send(self, kind: str, **data) -> None:
+        self._id += 1
+        await self.ws.send_json(
+            {"id": self._id, "type": f"music_reactive/{kind}", "session_id": self.session, **data}
+        )
+
+    async def play(self, blocks: np.ndarray, title: str = "") -> list[dict]:
+        """Returns the events that Home Assistant sends meanwhile."""
+        await self.send("playing", title=title, artist="Band" if title else "")
+        for k in range(0, len(blocks), 128):
+            sound = base64.b64encode(blocks[k : k + 128].tobytes()).decode()
+            await self.send("frame", i=0.0, l=0.0, s=sound)
+            await asyncio.sleep(0.04)  # no more than 30 a second
+            await self.hass.async_block_till_done()
+        return await self.events()
+
+    async def events(self) -> list[dict]:
+        self._id += 1
+        await self.ws.send_json({"id": self._id, "type": "ping"})
+        events = []
+        while (msg := await self.ws.receive_json())["type"] != "pong":
+            if msg["type"] == "event":
+                events.append(msg["event"])
+            else:
+                assert msg["success"], msg
+        return events
+
+    async def stop(self) -> None:
+        await self.send("stop")
+        await self.events()
+        await self.hass.async_block_till_done()
+
+
+@pytest.fixture
+def disk(hass, tmp_path, monkeypatch):
+    """Where the songs of this test are saved."""
+    monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
+    return tmp_path / ".cache" / DOMAIN
+
+
+def _loud(seed: int, seconds: float = 40) -> np.ndarray:
+    blocks = _song(seed, seconds)
+    blocks["level"][:, 0] = 255
+    return blocks
+
+
+async def test_a_song_is_early_the_second_time(hass, light, hass_ws_client, disk):
+    on, _off = light
+    await _setup(hass, {"min_brightness": 0})
+    song = _loud(1)
+    computer = await Computer.connect(hass, hass_ws_client)
+    assert await computer.play(song, "One") == []  # unknown: live, and that is dark here
+    assert not disk.exists()  # nothing is written while it plays
+    await computer.stop()
+    assert len(list(disk.glob("*.song"))) == 1
+    assert all(call.data["brightness"] < 10 for call in on[:-1])
+
+    await asyncio.sleep(1)
+    on.clear()
+    computer = await Computer.connect(hass, hass_ws_client, 1000)
+    assert await computer.play(song[:600], "One") == [{"early": True}]
+    await _wait_for(hass, lambda: on and on[-1].data["brightness"] == 255)
+    # another song: live again, without the frames that were held
+    assert await computer.play(_loud(2, 8), "Two") == [{"early": False}]
+    await _wait_for(hass, lambda: on[-1].data["brightness"] < 10)
+    await computer.stop()
+    assert len(list(disk.glob("*.song"))) == 1
+
+
+async def test_nothing_is_saved_when_turned_off(hass, light, hass_ws_client, disk):
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.play(_loud(1, 35), "One")
+    # off and on again before the next frame: what was recorded is gone all the same
+    for state in ("off", "on"):
+        await hass.services.async_call(
+            "switch", f"turn_{state}", {"entity_id": GENERAL_SWITCH}, blocking=True
+        )
+    assert await computer.events() == [{"known_songs": False}, {"known_songs": True}]
+    await computer.stop()
+    assert not disk.exists()
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+async def test_sound_without_a_title(hass, light, hass_ws_client, disk, wanted):
+    await _setup(hass)
+    assert hass.states.get(UNTITLED_SWITCH).state == "off"
+    computer = await Computer.connect(hass, hass_ws_client)
+    if wanted:  # also when it is turned on while the sound goes on
+        await hass.services.async_call("switch", "turn_on", {"entity_id": UNTITLED_SWITCH}, blocking=True)
+    await computer.play(_loud(1, 35))
+    await computer.stop()
+    assert disk.exists() == wanted
+
+
+async def test_the_click_is_not_saved(hass, light, hass_ws_client, disk):
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.play(_loud(1, 35), "One")
+    turned_on = hass.async_create_task(_switch(hass, "on"))
+    assert (await computer.ws.receive_json())["event"] == {"calibrate": True}
+    await computer.send("calibrate", active=True)
+    await computer.events()
+    await turned_on
+    await computer.stop()
+    assert not disk.exists()
+
+
+async def test_saved_songs_can_be_seen_and_deleted(hass, light, hass_ws_client, disk):
+    await _setup(hass)
+    flow = await _general_menu(hass, "songs")
+    assert (flow["type"], flow["reason"]) == (FlowResultType.ABORT, "no_songs")
+
+    await hass.services.async_call("switch", "turn_on", {"entity_id": UNTITLED_SWITCH}, blocking=True)
+    computer = await Computer.connect(hass, hass_ws_client)
+    for seed, title in ((1, "One"), (2, "Two"), (3, "")):
+        await computer.play(np.concatenate([_song(seed, 32), np.zeros(60, _song(0, 1).dtype)]), title)
+        await asyncio.sleep(0.6)
+    await computer.play(_song(4, 40), "one")  # another version, or the rest of it
+    await computer.stop()
+    assert len(list(disk.iterdir())) == 4
+
+    flow = await _general_menu(hass, "songs")
+    options = flow["data_schema"].schema["songs"].config["options"]
+    names = [option["label"] for option in options]
+    assert flow["description_placeholders"]["count"] == "3"
+    assert names[:2] == ["One - Band (1:12)", "Two - Band (0:32)"]  # the first one in both versions
+    assert names[2].startswith("20") and names[2].endswith("(0:32)")  # when it was played
+    result = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"songs": [options[0]["value"]]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert hass.states.get(UNTITLED_SWITCH).state == "on"  # the settings stay
+    assert len(list(disk.iterdir())) == 2
+    assert "One" not in [song.title for song in get_store(hass).library.songs.values()]
+
+    flow = await _general_menu(hass, "clear")
+    assert flow["description_placeholders"]["count"] == "2"
+    await hass.config_entries.options.async_configure(flow["flow_id"], {})
+    assert not list(disk.iterdir())
+    assert not len(get_store(hass).library.index.keys)
+
+
+async def _hear(hass, hass_ws_client, *titles: str) -> None:
+    computer = await Computer.connect(hass, hass_ws_client)
+    for seed, title in enumerate(titles):
+        await computer.play(np.concatenate([_song(seed, 32), np.zeros(60, _song(0, 1).dtype)]), title)
+        await asyncio.sleep(0.6)
+    await computer.stop()
+
+
+async def _export_link(hass, client, songs: list[str]) -> str:
+    """Make a link as a browser does, because it is signed for the user who asks for it."""
+    url = "/api/config/config_entries/options/flow"
+    flow = await (await client.post(url, json={"handler": session.general_entry(hass).entry_id})).json()
+    url = f"{url}/{flow['flow_id']}"
+    flow = await (await client.post(url, json={"next_step_id": "export"})).json()
+    options = flow["data_schema"][0]["selector"]["select"]["options"]
+    chosen = [option["value"] for option in options if option["label"].split(" - ")[0] in songs]
+    flow = await (await client.post(url, json={"songs": chosen})).json()
+    assert flow["step_id"] == "download"
+    assert (await (await client.post(url, json={})).json())["type"] == "create_entry"
+    return flow["description_placeholders"]["link"].split('"')[1]
+
+
+async def _import(hass, client, data: bytes) -> dict:
+    upload = await client.post("/api/file_upload", data={"file": io.BytesIO(data)})
+    flow = await _general_menu(hass, "import")
+    flow = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"file": (await upload.json())["file_id"]}
+    )
+    if flow["type"] is not FlowResultType.SHOW_PROGRESS:
+        return flow  # it was that quick
+    await hass.async_block_till_done()
+    return await hass.config_entries.options.async_configure(flow["flow_id"])
+
+
+async def test_songs_can_be_exported_and_imported(
+    hass, light, hass_ws_client, hass_client, hass_client_no_auth, disk, monkeypatch
+):
+    await _setup(hass)
+    flow = await _general_menu(hass, "export")
+    assert (flow["type"], flow["reason"]) == (FlowResultType.ABORT, "no_songs")
+    await _hear(hass, hass_ws_client, "One", "Two")
+    files = sorted(path.read_bytes() for path in disk.iterdir())
+
+    assert await async_setup_component(hass, "config", {})
+    client, store = await hass_client(), get_store(hass)
+    browser = await hass_client_no_auth()  # a link can't send the token along
+    response = await browser.get(await _export_link(hass, client, []))
+    assert response.status == 200 and response.content_type == "application/zip"
+    assert response.headers["Content-Disposition"].startswith('attachment; filename="music-reactive-songs-')
+    everything = await response.read()
+    with zipfile.ZipFile(io.BytesIO(everything)) as file:
+        assert sorted(file.read(name) for name in file.namelist()) == files
+    link = await _export_link(hass, client, ["Two"])
+    with zipfile.ZipFile(io.BytesIO(await (await browser.get(link)).read())) as file:
+        (two,) = (file.read(name) for name in file.namelist())
+    assert two == next(s.path for s in store.library.songs.values() if s.title == "Two").read_bytes()
+
+    link = await _export_link(hass, client, [])
+    await store.delete([slot for slot, song in store.library.songs.items() if song.title == "One"])
+    with zipfile.ZipFile(io.BytesIO(await (await browser.get(link)).read())) as file:
+        assert [file.read(name) for name in file.namelist()] == [two]  # the other one was deleted since
+
+    with monkeypatch.context() as patch:
+        patch.setattr("custom_components.music_reactive.store.LIMIT", store.library.blocks)
+        flow = await _import(hass, client, everything)
+    assert flow["description_placeholders"] == {"added": "0", "known": "1", "no_room": "1", "damaged": "0"}
+    flow = await _import(hass, client, everything)
+    assert flow["description_placeholders"] == {"added": "1", "known": "1", "no_room": "0", "damaged": "0"}
+    result = await hass.config_entries.options.async_configure(flow["flow_id"], {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert sorted(path.read_bytes() for path in disk.iterdir()) == files
+    assert {song.title for song in store.library.songs.values()} == {"One", "Two"}
+    computer = await Computer.connect(hass, hass_ws_client, 1000)
+    assert await computer.play(_song(0, 32)[:600]) == [{"early": True}]  # by its sound alone
+    await computer.stop()
+
+    flow = await _import(hass, client, b"not a zip file")
+    assert (flow["type"], flow["reason"]) == (FlowResultType.ABORT, "not_an_export")
+    assert len(list(disk.iterdir())) == 2
+
+
+async def test_the_result_of_a_quick_import_is_shown_too(hass, light, hass_client, disk, monkeypatch):
+    await _setup(hass)
+    await async_setup_component(hass, "file_upload", {})
+
+    async def at_once(self, get_file):
+        return Imported([], known=3)
+
+    monkeypatch.setattr("custom_components.music_reactive.store.Store.import_file", at_once)
+    flow = await _import(hass, await hass_client(), b"")
+    assert (flow["step_id"], flow["description_placeholders"]["known"]) == ("imported", "3")
+    result = await hass.config_entries.options.async_configure(flow["flow_id"], {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_an_import_goes_on_when_its_window_is_closed(hass, light, disk, tmp_path):
+    await _setup(hass)
+    store = get_store(hass)
+    path = tmp_path / "songs.zip"
+    export, song = Export(), write_song(tmp_path / "friend", Piece("One", "Band", _song(0, 32)))
+    path.write_bytes(export.add(song) + export.close())
+    started, go_on = threading.Event(), threading.Event()
+
+    @contextlib.contextmanager
+    def slowly():
+        started.set()
+        assert go_on.wait(5)
+        yield path
+
+    importing = hass.async_create_task(store.import_file(slowly))
+    await hass.async_add_executor_job(started.wait, 5)
+    importing.cancel()
+    await asyncio.sleep(0)
+    go_on.set()
+    await hass.async_block_till_done()
+    assert importing.cancelled()
+    assert [song.title for song in store.library.songs.values()] == ["One"]
+    assert [song.path for song in store.library.songs.values()] == list(disk.iterdir())
+
+
+async def test_an_export_link_is_for_administrators_and_does_not_last(
+    hass,
+    light,
+    hass_ws_client,
+    hass_client,
+    hass_client_no_auth,
+    hass_read_only_access_token,
+    disk,
+    monkeypatch,
+):
+    await _setup(hass)
+    await _hear(hass, hass_ws_client, "One")
+    assert await async_setup_component(hass, "config", {})
+    client, browser = await hass_client(), await hass_client_no_auth()
+    old, link = await _export_link(hass, client, []), await _export_link(hass, client, [])
+    assert (await browser.get(old)).status == 404  # only the last one counts
+    path = link.split("?")[0]
+    assert (await browser.get(path)).status == 401
+    reader = {"Authorization": f"Bearer {hass_read_only_access_token}"}
+    assert (await browser.get(path, headers=reader)).status == 403
+    assert (await client.get(path[:-1])).status == 404
+    assert (await browser.get(link)).status == 200
+    monkeypatch.setattr("custom_components.music_reactive.http.VALID_FOR", timedelta(seconds=-1))
+    assert (await browser.get(await _export_link(hass, client, []))).status == 401
+
+
+async def test_a_completed_song_takes_the_place_of_its_parts(hass, light, hass_ws_client, disk, monkeypatch):
+    await _setup(hass)
+    await _hear(hass, hass_ws_client, "One", "Two")
+    store = get_store(hass)
+    library = store.library
+    one, _ = sorted(library.songs, key=lambda slot: library.songs[slot].title)
+    longer = Piece("One", "Band", _song(0, 42))
+    monkeypatch.setattr("custom_components.music_reactive.store.LIMIT", longer.n + 100)
+    new = library.new_slot()
+    store._start_save(new, longer, [one])
+    await hass.async_block_till_done()
+    assert list(library.songs) == [new]  # "Two" had to make room
+    assert list(disk.iterdir()) == [library.songs[new].path]
+
+    # A list of songs that was opened before that
+    store._offer = ("key", [one])
+    assert store.export("key") == [library.songs[new]]
+    await store.delete([one])
+    assert not library.songs and not list(disk.iterdir())
+
+    # Deleted while the rest of it is about to be saved
+    new = library.new_slot()
+    store._start_save(new, longer, [])
+    await hass.async_block_till_done()
+    assert list(library.songs) == [new]
+    pending = library.new_slot()
+    async with store._lock:
+        deleting = hass.async_create_task(store.delete([new]))
+        await asyncio.sleep(0)
+        store._start_save(pending, longer, [new])
+    await deleting
+    await hass.async_block_till_done()
+    assert not library.songs and not list(disk.iterdir())
+
+
+async def test_a_deleted_song_is_live_at_once(hass, light, hass_ws_client, disk):
+    await _setup(hass)
+    song = _loud(1)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.play(np.concatenate([song, np.zeros(60, song.dtype)]), "One")
+    await computer.play(song[:600], "One")
+    await get_store(hass).delete()
+    await computer.play(song[600:], "One")
+    await computer.stop()
+    assert not list(disk.iterdir())  # nor is the rest of it saved again
+
+
+async def test_deleting_everything_includes_the_song_about_to_be_saved(hass, light, hass_ws_client, disk):
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.play(_loud(1, 35), "One")
+    store = get_store(hass)
+    async with store._lock:  # the disk is busy
+        deleting = hass.async_create_task(store.delete())
+        await asyncio.sleep(0)
+        hass.data[DOMAIN]["session"].end("stopped")
+        await asyncio.sleep(0.05)
+    await deleting
+    await hass.async_block_till_done()
+    assert not list(disk.glob("*"))
+    assert not store.library.songs
+
+
+async def test_a_song_that_cannot_be_deleted_is_reported(
+    hass, light, hass_ws_client, disk, monkeypatch, caplog
+):
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.play(_loud(1, 35), "One")
+    await computer.stop()
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError("not allowed")
+
+    monkeypatch.setattr("pathlib.Path.unlink", refuse)
+    await get_store(hass).delete()
+    assert "Could not delete a saved song" in caplog.text
+
+
+async def test_the_songs_go_with_the_general_settings(hass, light, hass_ws_client, disk):
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.play(_loud(1, 35), "One")
+    await computer.stop()
+    assert disk.exists()
+    await hass.config_entries.async_remove(session.general_entry(hass).entry_id)
+    await hass.async_block_till_done()
+    assert not disk.exists()
+
+
+async def test_a_song_that_cannot_be_read_is_forgotten(hass, light, hass_ws_client, disk):
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.play(_loud(1, 35), "One")
+    await computer.stop()
+    next(disk.iterdir()).unlink()  # someone cleaned up the folder
+    computer = await Computer.connect(hass, hass_ws_client, 1000)
+    assert await computer.play(_loud(1, 35), "One") == []
+    await computer.stop()
+    assert len(list(disk.iterdir())) == 1  # saved afresh
+
+
+async def test_a_full_disk_is_reported_once(hass, light, hass_ws_client, disk, monkeypatch, caplog):
+    monkeypatch.setattr("custom_components.music_reactive.songs.MIN_FREE", 1 << 62)
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    for seed in (1, 2):
+        await computer.play(_loud(seed, 35), str(seed))
+        await asyncio.sleep(0.4)
+    await computer.stop()
+    assert caplog.text.count("Songs are not being saved") == 1
+    assert not list(disk.iterdir())
+
+
+@pytest.mark.parametrize("sound", ["", "x", "AAAA", "A" * 4000, 5])
+async def test_a_frame_with_damaged_sound_is_refused(hass, light, hass_ws_client, sound):
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.send("frame", i=0.0, s=sound)
+    assert (await computer.ws.receive_json())["error"]["code"] == "invalid_format"

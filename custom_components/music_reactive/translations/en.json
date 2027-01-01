@@ -9,9 +9,13 @@
         }
       }
     },
+    "create_entry": {
+      "default": "The light now follows the music. To get known songs in time with this light, turn the light on and switch on Calibrate on its device page while the client runs."
+    },
     "abort": {
       "already_configured": "This light is already enrolled.",
-      "own_light": "That is one of this integration's own Music colour lights; pick a real light."
+      "own_light": "That is one of this integration's own Music colour lights; pick a real light.",
+      "already_in_progress": "This is already being set up."
     }
   },
   "options": {
@@ -28,7 +32,8 @@
           "max_rate": "Maximum updates per second",
           "enabled": "Enabled",
           "source": "Brightness follows",
-          "color": "Static colour"
+          "color": "Static colour",
+          "delay": "Light delay"
         },
         "data_description": {
           "mode": "Scroll: the colour moves slowly round the wheel. Frequency: the colour follows the music, bass red through treble violet. Static: one colour you pick below.",
@@ -38,12 +43,72 @@
           "beat_boost": "Extra brightness on each detected beat, fading over a quarter second. The analysis already follows hits, so start at 0.",
           "max_rate": "0 = automatic (5). Lower it if the light lags or the network struggles. Updates slow down by themselves when commands take long or fail, or the light drops offline.",
           "source": "Whole mix: everything in the song (vocals, synths, drums). Bass: only the low end, so the light pulses with the kick drum and bass line.",
-          "color": "Used in static mode: the light keeps this colour and only its brightness follows the music. The Music colour control on the device page has a colour wheel for the same setting."
+          "color": "Used in static mode: the light keeps this colour and only its brightness follows the music. The Music colour control on the device page has a colour wheel for the same setting.",
+          "delay": "How long this light takes to react, in milliseconds. Known songs are sent this much early, so the light is in time. The Calibrate switch on the device page helps to find it. If the light comes after the beat, raise it; if it comes before the beat, lower it. Has no effect the first time a song plays."
+        },
+        "menu_options": {
+          "general": "Settings for all lights",
+          "songs": "Saved songs",
+          "export": "Export songs",
+          "import": "Import songs",
+          "clear": "Delete all saved songs"
         }
+      },
+      "general": {
+        "title": "General settings",
+        "description": "These apply to all lights.",
+        "data": {
+          "known_songs": "Send known songs early",
+          "save_untitled": "Also save sound without a title"
+        },
+        "data_description": {
+          "known_songs": "Home Assistant saves the levels of songs it gets for the first time and recognises them when they play again. The lights then get their commands early, each by its own delay. When this is off, nothing is saved and the lights always follow live.",
+          "save_untitled": "Only music with a title in the computer's media player is saved, so that calls and games are left out (a video in a browser usually has one). Turn this on if your player doesn't report titles, or your computer runs Linux or macOS. Everything you hear for 30 seconds or longer is then saved."
+        }
+      },
+      "songs": {
+        "title": "Saved songs",
+        "description": "{count} songs, {size} MB. Only levels and fingerprints of the sound are saved, no audio. Tick the ones to delete.",
+        "data": {
+          "songs": "Delete these"
+        }
+      },
+      "export": {
+        "title": "Export songs",
+        "description": "Makes a file with saved songs: as a backup, for another Home Assistant, or for a friend. It holds their titles, artists, levels and fingerprints, no audio. Tick the songs you want, or none to export all {count} ({size} MB).",
+        "data": {
+          "songs": "Only these"
+        }
+      },
+      "download": {
+        "title": "Export songs",
+        "description": "{link}Download the file{end}\n\nThe link works for 10 minutes."
+      },
+      "import": {
+        "title": "Import songs",
+        "description": "Choose a file that was made with Export songs. Songs you already have are skipped, and none of yours are replaced.",
+        "data": {
+          "file": "File"
+        }
+      },
+      "imported": {
+        "title": "Import finished",
+        "description": "New songs: {added}\n\nSkipped because you have them: {known}\n\nNo room: {no_room}\n\nNot readable: {damaged}"
+      },
+      "clear": {
+        "title": "Delete all saved songs",
+        "description": "This deletes {count} songs ({size} MB). The lights follow each song live until it has played once more."
       }
     },
     "error": {
       "max_below_min": "Maximum brightness must be at least the minimum."
+    },
+    "abort": {
+      "no_songs": "No songs are saved yet. A song is saved when it has played for at least 30 seconds.",
+      "not_an_export": "That file wasn't made with Export songs, or it is damaged."
+    },
+    "progress": {
+      "importing": "Importing the songs. This can take a minute."
     }
   },
   "selector": {
@@ -87,12 +152,40 @@
     "switch": {
       "enabled": {
         "name": "Follow music"
+      },
+      "known_songs": {
+        "name": "Send known songs early"
+      },
+      "calibrate": {
+        "name": "Calibrate"
+      },
+      "save_untitled": {
+        "name": "Also save sound without a title"
       }
     },
     "light": {
       "colour": {
         "name": "Music colour"
       }
+    },
+    "number": {
+      "delay": {
+        "name": "Light delay"
+      }
+    }
+  },
+  "exceptions": {
+    "no_client": {
+      "message": "The client isn't sending music. Start mrl-client on your computer; if you use --stop-after-silence, play something first."
+    },
+    "light_not_on": {
+      "message": "Turn the light on first."
+    },
+    "no_answer": {
+      "message": "The client didn't answer. Calibrating needs mrl-client 0.3.0 or newer."
+    },
+    "no_click": {
+      "message": "The client can't play the click, or doesn't hear it. The reason is in its window."
     }
   }
 }
