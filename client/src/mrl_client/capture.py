@@ -107,9 +107,11 @@ class Capture(threading.Thread):
                             self.latest.error = ""
                         if self.heard is not None:
                             self.heard(now, x, features)
-            except SystemExit as e:
+            except SystemExit as e:  # no such device...
                 self.latest.error = str(e)
-                return
+                if not self.latest.device:
+                    return
+                time.sleep(3)  # ...any more: it may be plugged in again
             except Exception as e:
                 self.latest.error = f"audio error, retrying: {e}"
                 time.sleep(3)
