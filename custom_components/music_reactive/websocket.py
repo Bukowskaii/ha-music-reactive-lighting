@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import math
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -18,8 +20,24 @@ from .songs import BLOCK, OVERLAP
 
 MAX_AHEAD = MAX_DELAY / 1000  # seconds
 
-_UNIT = vol.All(vol.Coerce(float), vol.Clamp(min=0.0, max=1.0))
-_AHEAD = vol.All(vol.Coerce(float), vol.Clamp(min=0.0, max=MAX_AHEAD))
+
+def _up_to(most: float) -> Callable[[Any], float]:
+    """A number from 0 to `most`; anything outside is cut off."""
+
+    def check(value: Any) -> float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError) as e:
+            raise vol.Invalid("not a number") from e
+        if math.isnan(number):
+            raise vol.Invalid("not a number")
+        return max(0.0, min(number, most))
+
+    return check
+
+
+_UNIT = _up_to(1.0)
+_AHEAD = _up_to(MAX_AHEAD)
 _NAME = vol.All(str, lambda name: name.strip()[:200])
 
 

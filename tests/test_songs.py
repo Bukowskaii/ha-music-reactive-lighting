@@ -305,6 +305,14 @@ def test_a_song_survives_the_disk(tmp_path, music):
         assert saved.path.stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize("letter", ["a", "\U0001f3b5", "\x01", "\ud800"])
+def test_any_title_can_be_read_again(tmp_path, music, letter):
+    saved = write_song(tmp_path / "songs", Piece(letter * 200, letter * 200, music[0]))
+    (song,) = Library.load(tmp_path / "songs").songs.values()
+    assert song.path == saved.path
+    assert song.title == (letter * 200 if letter != "\ud800" else "?" * 200)
+
+
 def test_only_even_words_are_saved_and_every_fourth_one_comes_first(tmp_path, music):
     blocks = music[0][:201].copy()
     blocks["word"][1::2] = 0xFFFFFFFF
@@ -416,6 +424,28 @@ def test_a_song_is_not_written_again_for_a_few_seconds(tmp_path, music):
     assert song.seconds < 43
 
 
+@pytest.mark.parametrize("start", [1, 1.5, 2])
+def test_a_jump_into_the_beginning_of_a_song_is_not_taken_for_its_continuation(learned, music, start):
+    player = Player(learned)
+    before = {path: path.read_bytes() for path in learned.iterdir()}
+    player.play(_song(7, 10), _again(music[0])[round(start * RATE) :], _quiet(2), title="One")
+    player.stop()
+    assert {path: path.read_bytes() for path in learned.iterdir()} == before
+
+
+@pytest.mark.parametrize("jump", [True, False])
+def test_a_jump_past_a_silent_beginning_is_noticed_too(tmp_path, music, jump):
+    song = music[0].copy()
+    song["level"][:45] = 0
+    (tmp_path / "songs").mkdir()
+    saved = write_song(tmp_path / "songs", Piece("One", "Band", song))
+    player = Player(tmp_path / "songs")
+    player.play(_song(7, 10), _again(song)[45 if jump else 0 :], _quiet(2), title="One")
+    player.stop()
+    (now,) = player.library.songs.values()
+    assert (now.blocks == saved.blocks) == jump
+
+
 def test_another_song_is_not_added_to_the_one_before_it(learned, music):
     player = Player(learned)
     player.play(_again(music[0]), title="One")
@@ -464,6 +494,17 @@ def test_importing_adds_only_songs_that_are_new(tmp_path, learned, music):
     assert (len(result.songs), result.known) == (1, 2)
     ((song, _),) = result.songs
     assert np.array_equal(read_song(song.path).words[::2], music[2]["word"][: song.blocks : 2])
+
+
+def test_an_import_reads_few_songs_with_the_same_title(tmp_path, music, monkeypatch):
+    directory = tmp_path / "songs"
+    for start in range(0, 600, 20):
+        write_song(directory, Piece("Same", "", music[0][start : start + 1450]))
+    other = write_song(tmp_path, Piece("Same", "", music[1][:1800])).path.read_bytes()
+    reads = []
+    monkeypatch.setattr(songs, "read_song", lambda path: reads.append(path) or read_song(path))
+    assert len(_import(_zip(tmp_path / "songs.zip", other), directory).songs) == 1
+    assert len(reads) == songs._VERSIONS
 
 
 def test_four_fifths_of_what_sounds_have_to_match(music):

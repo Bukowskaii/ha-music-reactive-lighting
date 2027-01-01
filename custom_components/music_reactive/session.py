@@ -130,7 +130,7 @@ class Session:
         self.drivers: dict[str, Driver] = {}
         self._last_frame = time.monotonic()
         self._last_beat: dict[str, float] = {}  # per light, because each gets the beat at its own time
-        self._held: defaultdict[str, dict[float, asyncio.TimerHandle]] = defaultdict(dict)
+        self._held: defaultdict[str, set[asyncio.TimerHandle]] = defaultdict(set)
         self._newest: dict[str, float] = {}  # the moment in the music of the last early frame applied
         self._recent: deque[float] = deque(maxlen=MAX_FRAMES_PER_SECOND)
         self._ended = False
@@ -173,7 +173,7 @@ class Session:
         self._last_frame = now
         if click != (self.calibrating is not None):
             return
-        if sound is not None and (known := self._recognise(sound, age)) is not None:
+        if sound is not None and not click and (known := self._recognise(sound, age)) is not None:
             frame, ahead = known
         for entry in self._reconcile():
             if ahead > 0:
@@ -233,17 +233,18 @@ class Session:
 
         @callback
         def due() -> None:
-            held.pop(moment, None)
+            held.discard(handle)
             # Frames can change places when the delay is changed; an older one is of no use any more.
             if moment > self._newest.get(entry.entry_id, 0.0):
                 self._newest[entry.entry_id] = moment
                 self._apply(entry, frame)
 
         wait = max(0.0, ahead - option(entry.options, OPT_DELAY) / 1000)
-        held[moment] = self.hass.loop.call_later(wait, due)
+        handle = self.hass.loop.call_later(wait, due)
+        held.add(handle)
 
     def _drop_held(self, entry_id: str) -> None:
-        for handle in self._held.pop(entry_id, {}).values():
+        for handle in self._held.pop(entry_id, ()):
             handle.cancel()
         self._newest.pop(entry_id, None)
 

@@ -81,9 +81,11 @@ class Store:
         if song is not None:
             try:
                 piece = await self._hass.async_add_executor_job(read_song, song.path)
-            except (OSError, *DAMAGED) as e:
-                _LOGGER.debug("Can't read %s: %r", song.path, e)
+            except (FileNotFoundError, *DAMAGED) as e:
+                _LOGGER.debug("Can't use %s: %r", song.path, e)
                 await self._remove([slot])
+            except OSError as e:  # the song itself may be fine: try again later
+                _LOGGER.debug("Can't read %s: %r", song.path, e)
         follower.loaded(slot, piece)
 
     @callback

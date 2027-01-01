@@ -9,6 +9,7 @@ import time
 import zipfile
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -1264,6 +1265,26 @@ async def test_an_early_frame_that_comes_after_a_later_one_is_dropped(hass, monk
     current.end("stop")
 
 
+async def test_all_held_frames_are_dropped(hass, monkeypatch):
+    entry = SimpleNamespace(entry_id="desk", options={"delay": 200})
+    current = session.Session(hass, 1, "Desk", lambda reason: None, lambda event: None)
+    waiting = []
+
+    def call_later(wait, due):
+        waiting.append(due)
+        return Mock(cancel=lambda: waiting.remove(due))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session, "time", SimpleNamespace(monotonic=lambda: 10.0))
+        patch.setattr(current, "hass", SimpleNamespace(loop=SimpleNamespace(call_later=call_later)))
+        for _ in range(2):  # due at the very same moment
+            current._hold(entry, Frame(0.2, 0, False), 0.5)
+        assert len(waiting) == 2
+        current._drop_held("desk")
+        assert not waiting
+    current.end("stop")
+
+
 async def test_a_live_frame_drops_the_held_ones(hass, light, hass_ws_client):
     on, _off = light
     await _setup(hass, {"min_brightness": 0})
@@ -1537,12 +1558,12 @@ class Computer:
             {"id": self._id, "type": f"music_reactive/{kind}", "session_id": self.session, **data}
         )
 
-    async def play(self, blocks: np.ndarray, title: str = "") -> list[dict]:
+    async def play(self, blocks: np.ndarray, title: str = "", **frame) -> list[dict]:
         """Returns the events that Home Assistant sends meanwhile."""
         await self.send("playing", title=title, artist="Band" if title else "")
         for k in range(0, len(blocks), 128):
             sound = base64.b64encode(blocks[k : k + 128].tobytes()).decode()
-            await self.send("frame", i=0.0, l=0.0, s=sound)
+            await self.send("frame", i=0.0, l=0.0, s=sound, **frame)
             await asyncio.sleep(0.04)  # no more than 30 a second
             await self.hass.async_block_till_done()
         return await self.events()
@@ -1672,6 +1693,7 @@ async def test_the_click_is_not_saved(hass, light, hass_ws_client, disk):
     await computer.send("calibrate", active=True)
     await computer.events()
     await turned_on
+    await computer.play(_loud(2, 35), "Two", c=True)  # our client sends no sound with its flashes
     await computer.stop()
     assert not disk.exists()
 
@@ -1957,7 +1979,28 @@ async def test_a_song_that_cannot_be_read_is_forgotten(hass, light, hass_ws_clie
     computer = await Computer.connect(hass, hass_ws_client, 1000)
     assert await computer.play(_loud(1, 35), "One") == []
     await computer.stop()
-    assert len(list(disk.iterdir())) == 1  # saved afresh
+    assert len(list(disk.iterdir())) == len(get_store(hass).library.songs) == 1  # saved afresh
+
+
+async def test_a_song_is_kept_if_the_disk_fails_for_a_moment(hass, light, hass_ws_client, disk, monkeypatch):
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.play(_loud(1, 35), "One")
+    await computer.stop()
+    (song,) = disk.iterdir()
+
+    def fail(path):
+        raise OSError(24, "Too many open files")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("custom_components.music_reactive.store.read_song", fail)
+        computer = await Computer.connect(hass, hass_ws_client, 1000)
+        assert await computer.play(_loud(1, 10), "One") == []
+        await computer.stop()
+    assert list(disk.iterdir()) == [song]
+    computer = await Computer.connect(hass, hass_ws_client, 2000)
+    assert await computer.play(_loud(1, 10), "One") == [{"early": True}]
+    await computer.stop()
 
 
 async def test_a_full_disk_is_reported_once(hass, light, hass_ws_client, disk, monkeypatch, caplog):
@@ -1978,3 +2021,22 @@ async def test_a_frame_with_damaged_sound_is_refused(hass, light, hass_ws_client
     computer = await Computer.connect(hass, hass_ws_client)
     await computer.send("frame", i=0.0, s=sound)
     assert (await computer.ws.receive_json())["error"]["code"] == "invalid_format"
+
+
+async def test_a_frame_without_proper_numbers_is_refused(hass, light, hass_ws_client):
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    for field in ("i", "f", "l", "a", "t"):
+        for value in ("NaN", "x", None, []):
+            await computer.send("frame", **{"i": 0.0, field: value})
+            assert (await computer.ws.receive_json())["error"]["code"] == "invalid_format", (field, value)
+
+
+async def test_a_number_that_is_too_large_is_cut_off(hass, light, hass_ws_client):
+    on, _off = light
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.send("frame", i=7, l="inf", f=-3, a=100)  # half a second is the most
+    await _wait_for(hass, lambda: on)
+    assert on[0].data["brightness"] == 255
+    await computer.stop()

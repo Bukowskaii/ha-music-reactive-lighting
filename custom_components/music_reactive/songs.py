@@ -171,6 +171,7 @@ DAMAGED = (ValueError, KeyError, TypeError, RecursionError, struct.error, zlib.e
 _HEAD = struct.Struct("<8sIII")  # what it is, blocks, length of the details, length of the levels
 _MAGIC = b"MRLsong2"
 _FINEST = 63  # levels are saved in this many steps
+_DETAILS = 4096  # bytes; names of 200 characters need less
 
 
 @dataclass
@@ -199,7 +200,8 @@ def write_song(directory: Path, piece: Piece) -> Saved | None:
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if shutil.disk_usage(directory).free < MIN_FREE:
         return None
-    details = json.dumps({"title": piece.title, "artist": piece.artist}).encode()
+    details = {"title": piece.title, "artist": piece.artist}
+    details = json.dumps(details, ensure_ascii=False).encode(errors="replace")  # at most _DETAILS bytes
     path = directory / f"{time.time_ns():016x}.song"
     part = path.with_suffix(".part")
     levels = _pack(piece.levels)
@@ -231,7 +233,7 @@ def _unpack(data: bytes, blocks: int) -> np.ndarray:
 
 def _read_head(file, size: int) -> tuple[int, dict]:
     magic, blocks, length, packed = _HEAD.unpack(file.read(_HEAD.size))
-    if magic != _MAGIC or not 0 < blocks <= LONGEST + 2 * OVERLAP or length > 4096:
+    if magic != _MAGIC or not 0 < blocks <= LONGEST + 2 * OVERLAP or length > _DETAILS:
         raise ValueError("not a song")
     details = json.loads(file.read(length))
     if size != _HEAD.size + length + 4 * len(range(0, blocks, 2)) + packed:
@@ -311,8 +313,9 @@ class _Collector:
 
 
 _MOST_FILES = LIMIT // SHORTEST + 1  # no export has more
+_VERSIONS = 20  # so many saved songs with the same title are compared with an imported one
 _END = struct.Struct("<4s4H2LH")  # the last bytes of a zip file
-_LARGEST = _HEAD.size + 4096 + 7 * (LONGEST + 2 * OVERLAP)  # bytes of one song
+_LARGEST = _HEAD.size + _DETAILS + 7 * (LONGEST + 2 * OVERLAP)  # bytes of one song
 _UNREADABLE = (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError, *DAMAGED)
 
 
@@ -398,7 +401,7 @@ def import_songs(path: Path, directory: Path, index: Index, saved: dict[int, Sav
             for start in (piece.n // 4, piece.n // 2, 3 * piece.n // 4)
         }
         name = _name(piece.title, piece.artist)
-        slots |= {slot for slot, song in saved.items() if piece.title and song.name == name}
+        slots |= set([slot for slot, song in saved.items() if piece.title and song.name == name][:_VERSIONS])
         words = piece.words[::STEP].tobytes()
         known = words in seen  # the file holds it twice
         for slot in slots & saved.keys():
@@ -744,7 +747,9 @@ class Follower:
         if (piece := self.recording) is None:
             return
         self.recording = None
-        if keep and self._join(piece, found_at):
+        joined = keep and self._join(piece, found_at)
+        self._before = None
+        if joined:
             return
         piece.cut(piece.n - self._quiet)
         if keep and piece.n >= SHORTEST and (piece.title or self.save_untitled):
@@ -773,7 +778,8 @@ class Follower:
             parts.append(before.blocks[:first])
             old.append(slots[id(before)])
             missing -= before.n - first
-        if found_at is not None and found_at < EDGE and slots.get(id(self.piece), old) not in (old, *old):
+        begins = found_at is not None and found_at < EDGE and self._ran_into(piece, found_at)
+        if begins and slots.get(id(self.piece), old) not in (old, *old):
             end = piece.n - 1 - found_at
             end -= (end + sum(map(len, parts))) % 2  # the saved one has to begin at an even place
             missing -= piece.n - self._quiet - end
@@ -793,6 +799,18 @@ class Follower:
         self._keep(slot, joined)
         self._save(slot, joined, old)
         return True
+
+    def _ran_into(self, piece: Piece, found_at: int) -> bool:
+        """Whether the recording goes on into the very start of the song, and not with a jump into it."""
+        # the last second isn't compared: it was, to find the song
+        places = np.arange(0, found_at + 1 - FIND + FIND_EVERY, 2)
+        here = piece.n - 1 - found_at + places
+        places, here = places[here >= 0], here[here >= 0]
+        sounds = np.stack([self.piece.levels[places, 3], piece.levels[here, 3]]) & SOUND > 0
+        differ = np.bitwise_count(self.piece.words[places] ^ piece.words[here])
+        differ[sounds[0] != sounds[1]] = 16  # like any two sounds
+        differ = differ[sounds.any(axis=0)]
+        return len(differ) < 4 or differ.mean() <= 32 * FOLLOW_LIMIT
 
     def forget(self) -> None:
         """Drop what is being recorded and start afresh."""
