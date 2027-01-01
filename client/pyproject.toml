@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mrl-client"
-version = "0.1.0"
+version = "0.3.0"
 description = "Desktop client for Music Reactive Lighting: analyses system audio and drives Home Assistant lights"
 readme = "README.md"
 license = "MIT"

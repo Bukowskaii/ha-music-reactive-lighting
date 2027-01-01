@@ -1,6 +1,6 @@
 # ha-music-reactive-lighting — design
 
-Status: **0.2.1** (2026-12-30). The Tuya fast path shipped in 0.1.0 and was removed in 0.2.0 after the
+Status: **0.3.0** (2027-01-01). The Tuya fast path shipped in 0.1.0 and was removed in 0.2.0 after the
 HACS review (§13). Phases 1, 3, 4 and 5 are implemented; phase 6 is open.
 
 ## 1. Why this exists

@@ -17,7 +17,7 @@ colour about 20 times a second. A Home Assistant custom integration turns those 
 commands, up to 5 per second by default. It works with any light in Home Assistant that can dim; colour
 lights also change colour.
 
-> Status: **0.2.1, early.** Tested on IKEA lights over Matter, a Hue bulb over Zigbee (ZHA), a Tuya
+> Status: **0.3.0, early.** Tested on IKEA lights over Matter, a Hue bulb over Zigbee (ZHA), a Tuya
 > ceiling fan's light and HA's test harness.
 > See [PLAN.md](PLAN.md) for the design.
 
