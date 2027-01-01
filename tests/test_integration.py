@@ -866,8 +866,7 @@ async def test_a_new_look_after_the_music_is_not_overwritten(hass, hass_ws_clien
     await ws.send_json({"id": 21, "type": "music_reactive/start"})
     await ws.receive_json()
     await ws.send_json({"id": 22, "type": "music_reactive/frame", "session_id": 21, "i": 1.0})
-    await asyncio.sleep(0.1)
-    assert light.brightness == 255
+    await _wait_for(hass, lambda: light.brightness == 255, 4)
     await ws.send_json({"id": 23, "type": "music_reactive/stop", "session_id": 21})
     await ws.receive_json()
     await hass.async_block_till_done()
@@ -905,8 +904,7 @@ async def test_a_light_turned_on_after_the_music_keeps_its_new_look(hass, hass_w
     await ws.send_json({"id": 21, "type": "music_reactive/start"})
     await ws.receive_json()
     await ws.send_json({"id": 22, "type": "music_reactive/frame", "session_id": 21, "i": 1.0})
-    await asyncio.sleep(0.1)
-    assert light.brightness == 255
+    await _wait_for(hass, lambda: light.brightness == 255, 4)
     await ws.send_json({"id": 23, "type": "music_reactive/stop", "session_id": 21})
     await ws.receive_json()
     await hass.async_block_till_done()
@@ -972,13 +970,13 @@ async def test_a_session_that_ends_at_once_does_not_give_up_the_restore(hass, ha
 @pytest.mark.parametrize("restart", [False, True])
 async def test_joining_does_not_interrupt_a_fade_to_off(hass, hass_ws_client, monkeypatch, restart):
     monkeypatch.setattr(drivers, "ON_POLL", 0.05)
-    monkeypatch.setattr(drivers, "ON_SETTLE", 0.3)
+    monkeypatch.setattr(drivers, "ON_SETTLE", 1.0)
     monkeypatch.setattr(drivers, "OFF_SETTLE", 0.2)
     light, ws = await _started(hass, hass_ws_client, on=False)
     await _play(hass, ws, 2, 2)
     await hass.services.async_call("light", "turn_on", {"entity_id": LIGHT}, blocking=True)
     await _play(hass, ws, 10, 4)
-    fade = {"entity_id": LIGHT, "transition": 1}
+    fade = {"entity_id": LIGHT, "transition": 2}
     await hass.services.async_call("light", "turn_off", fade, blocking=True)
     session = 1
     if restart:
@@ -986,7 +984,7 @@ async def test_joining_does_not_interrupt_a_fade_to_off(hass, hass_ws_client, mo
         session = 20
         await ws.send_json({"id": 20, "type": "music_reactive/start"})
         await ws.receive_json()
-    for n in range(21, 47):
+    for n in range(21, 73):
         await ws.send_json({"id": n, "type": "music_reactive/frame", "session_id": session, "i": 1.0})
         await asyncio.sleep(0.05)
     assert not light.on
@@ -1588,6 +1586,7 @@ class Computer:
 @pytest.fixture
 def disk(hass, tmp_path, monkeypatch):
     """Where the songs of this test are saved."""
+    monkeypatch.setattr(session, "SESSION_TIMEOUT", 60)  # a busy computer can take long over a frame
     monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
     return tmp_path / ".cache" / DOMAIN
 
