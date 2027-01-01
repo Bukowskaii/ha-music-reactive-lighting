@@ -82,6 +82,19 @@ def release_light(hass: HomeAssistant, entry_id: str) -> None:
         driver.release()
 
 
+async def shut_down(hass: HomeAssistant) -> None:
+    """Home Assistant is going down: wait until the lights are back and the songs are saved."""
+    data = hass.data[DOMAIN]
+    data["stopping"] = True  # a client that wants to go on has to wait for the restart
+    if (session := data.get("session")) is not None:
+        session.end("shutdown")
+    await asyncio.gather(
+        *(driver.stop() for driver in _stopped_drivers(hass).values()),  # also if it ended just before
+        get_store(hass).settle(),
+        return_exceptions=True,
+    )
+
+
 def make_driver(hass: HomeAssistant, entry: ConfigEntry) -> Driver:
     """Create the driver for an enrolled light."""
     return GenericLightDriver(hass, entry.data[CONF_LIGHT], _rate(entry))
@@ -388,7 +401,7 @@ class Session:
         if self._follower is not None:
             self._follower.stop_recording()
             self._follower = None
-            self.hass.async_create_task(get_store(self.hass).write_used())
+            get_store(self.hass).write_used()
         self.stop_calibration()
         if self._asked is not None:
             self.client_calibrates(False)

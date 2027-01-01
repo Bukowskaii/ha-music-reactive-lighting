@@ -6,9 +6,10 @@ import asyncio
 import logging
 import secrets
 import shutil
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Coroutine, Iterable
 from contextlib import AbstractContextManager
 from pathlib import Path
+from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
 
@@ -42,6 +43,7 @@ class Store:
         self._lock = asyncio.Lock()
         self._follower: Follower | None = None  # of the running session
         self._saving: set[int] = set()  # songs that are about to be written
+        self._tasks: set[asyncio.Task] = set()
         self._told = False
         self._offer: tuple[str, list[int]] | None = None
 
@@ -60,8 +62,19 @@ class Store:
         return self._follower
 
     @callback
+    def _run(self, job: Coroutine[Any, Any, None]) -> None:
+        task = self._hass.async_create_task(job)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def settle(self) -> None:
+        """Wait until everything that has to be written is on the disk."""
+        while self._tasks:
+            await asyncio.wait(self._tasks)
+
+    @callback
     def _start_read(self, slot: int) -> None:
-        self._hass.async_create_task(self._read(self._follower, slot))
+        self._run(self._read(self._follower, slot))
 
     async def _read(self, follower: Follower, slot: int) -> None:
         song, piece = self.library.songs.get(slot), None
@@ -76,7 +89,7 @@ class Store:
     @callback
     def _start_save(self, slot: int, piece: Piece, replaces: list[int]) -> None:
         self._saving.add(slot)
-        self._hass.async_create_task(self._save(slot, piece, replaces))
+        self._run(self._save(slot, piece, replaces))
 
     async def _save(self, slot: int, piece: Piece, replaces: list[int]) -> None:
         job = self._hass.async_add_executor_job
@@ -157,8 +170,12 @@ class Store:
             return None
         return [self.library.songs[slot] for slot in self.library.now(self._offer[1])]
 
-    async def write_used(self) -> None:
+    @callback
+    def write_used(self) -> None:
         """Write down which songs were played. Once after a session, to spare the disk."""
+        self._run(self._write_used())
+
+    async def _write_used(self) -> None:
         if self.library is not None and (songs := self.library.take_used()):
             await self._hass.async_add_executor_job(mark_used, songs)
 

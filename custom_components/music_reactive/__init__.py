@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 from homeassistant.config_entries import SOURCE_SYSTEM, ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.const import Platform
+from homeassistant.core import HassJob, HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from . import websocket
 from .const import DOMAIN, GENERAL
 from .http import ExportView
-from .session import general_entry, release_light, watch_light
+from .session import general_entry, release_light, shut_down, watch_light
 from .store import get_store
 
 PLATFORMS = [
@@ -30,15 +30,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     websocket.async_register(hass)
     hass.http.register_view(ExportView())
 
-    async def _on_stop(_event: Event) -> None:
-        # put the lights back before HA goes down
-        if (session := hass.data[DOMAIN].get("session")) is not None:
-            drivers = list(session.drivers.values())
-            session.end("shutdown")
-            for driver in drivers:
-                await driver.stop()
-
-    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
+    # Not at EVENT_HOMEASSISTANT_STOP: by then, HA has cancelled the tasks that send to the lights, and the
+    # lights' own integrations are stopping too.
+    hass.async_add_shutdown_job(HassJob(shut_down, "music_reactive shutdown"), hass)
     return True
 
 

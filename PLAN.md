@@ -259,6 +259,10 @@ are flashes, marked with `c`, and go only to the light whose switch was turned o
 An event `{calibrate: false}` ends it. Flashes that arrive later, and music that arrives during it, are
 dropped. A client that doesn't answer within 8 s is too old; the switch says so.
 `music_reactive/stop {session_id}`
+When Home Assistant shuts down, it first ends the session and waits until the lights are back and the songs
+are saved (20 s at most); a `start` that arrives then is refused. This is a shutdown job, because at HA's stop
+event the tasks that send to the lights are cancelled already (up to 0.2.1 a restart during music left the
+lights in the music's last colour).
 Server-side: if no frame arrives for 5 s, the session ends and lights are restored. The client
 keeps sending through silence (lights rest at their floor); only with `--stop-after-silence N`
 does it stop the session after N s below the RMS floor.

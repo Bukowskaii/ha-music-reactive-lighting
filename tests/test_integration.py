@@ -5,6 +5,7 @@ import base64
 import contextlib
 import io
 import threading
+import time
 import zipfile
 from datetime import timedelta
 from types import SimpleNamespace
@@ -1597,6 +1598,43 @@ async def test_a_song_is_early_the_second_time(hass, light, hass_ws_client, disk
     await _wait_for(hass, lambda: on[-1].data["brightness"] < 10)
     await computer.stop()
     assert len(list(disk.glob("*.song"))) == 1
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])  # the heartbeat of the client's connection
+async def test_a_shutdown_saves_the_song_and_restores_the_light(hass, light, hass_ws_client, disk):
+    on, _off = light
+    await _setup(hass)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.play(_loud(1, 35), "One")
+    await computer.send("frame", i=1.0, l=1.0)
+    await _wait_for(hass, lambda: on and on[-1].data["brightness"] == 255)
+    await hass.async_stop(force=True)
+    assert on[-1].data["brightness"] == 100
+    assert len(list(disk.glob("*.song"))) == 1
+
+
+@pytest.mark.parametrize("slow", ["light", "disk"])
+async def test_a_shutdown_waits_for_the_light_and_the_disk(hass, hass_ws_client, disk, monkeypatch, slow):
+    lamp = _LateLight(hass)
+    await lamp.setup()
+    await _setup(hass)
+
+    def slowly(directory, piece):
+        time.sleep(0.5 if slow == "disk" else 0)
+        return write_song(directory, piece)
+
+    monkeypatch.setattr("custom_components.music_reactive.store.write_song", slowly)
+    computer = await Computer.connect(hass, hass_ws_client)
+    await computer.play(_loud(1, 35), "One")
+    assert lamp.brightness != 100
+    lamp.slow = 0.3 if slow == "light" else 0
+    await computer.send("stop")  # the client was closed just before
+    await computer.events()
+    await session.shut_down(hass)
+    assert lamp.brightness == 100
+    assert len(list(disk.glob("*.song"))) == 1
+    await computer.ws.send_json({"id": 2000, "type": "music_reactive/start"})
+    assert (await computer.ws.receive_json())["error"]["code"] == "stopping"
 
 
 async def test_nothing_is_saved_when_turned_off(hass, light, hass_ws_client, disk):

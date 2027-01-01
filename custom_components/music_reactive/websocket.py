@@ -70,6 +70,9 @@ def ws_start(hass: HomeAssistant, connection: websocket_api.ActiveConnection, ms
     music_reactive/calibrate. {"calibrate": false} ends that.
     """
     msg_id = msg["id"]
+    if hass.data[DOMAIN].get("stopping"):
+        connection.send_error(msg_id, "stopping", "Home Assistant is shutting down")
+        return
     old = _current(hass)
     if old is not None:
         old.end("replaced")
