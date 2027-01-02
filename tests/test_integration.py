@@ -4,6 +4,7 @@ import asyncio
 import base64
 import contextlib
 import io
+import os
 import threading
 import time
 import zipfile
@@ -1711,7 +1712,7 @@ async def test_a_shutdown_waits_for_the_light_and_the_disk(hass, hass_ws_client,
     await lamp.setup()
     await _setup(hass)
 
-    def slowly(directory, piece):
+    def slowly(*args):
         time.sleep(0.5 if slow == "disk" else 0)
         return write_song(directory, piece)
 
@@ -2004,8 +2005,12 @@ async def test_a_completed_song_takes_the_place_of_its_parts(hass, light, hass_w
     longer = Piece("One", "Band", _song(0, 42))
     monkeypatch.setattr("custom_components.music_reactive.store.LIMIT", longer.n + 100)
     new = library.new_slot()
+    there = []  # the files while the new one is made sure to be on the disk
+    monkeypatch.setattr(os, "fsync", lambda _: there.append({path.suffix for path in disk.iterdir()}))
+    before = library.songs[one].path
     store._start_save(new, longer, [one])
     await hass.async_block_till_done()
+    assert there == [{".song", ".part"}] and not before.exists()
     assert list(library.songs) == [new]  # "Two" had to make room
     assert list(disk.iterdir()) == [library.songs[new].path]
 

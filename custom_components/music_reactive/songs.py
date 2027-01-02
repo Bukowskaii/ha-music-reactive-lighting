@@ -195,8 +195,11 @@ class Saved:
         return _name(self.title, self.artist)
 
 
-def write_song(directory: Path, piece: Piece) -> Saved | None:
-    """Save a song in a new file, in one go. None if the disk is nearly full."""
+def write_song(directory: Path, piece: Piece, flush: bool = False) -> Saved | None:
+    """Save a song in a new file, in one go. None if the disk is nearly full.
+
+    With `flush`, it is on the disk afterwards and not only on its way there.
+    """
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if shutil.disk_usage(directory).free < MIN_FREE:
         return None
@@ -209,6 +212,9 @@ def write_song(directory: Path, piece: Piece) -> Saved | None:
     data += piece.words[::STEP].tobytes() + piece.words[2::STEP].tobytes() + levels
     with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _BINARY, 0o600), "wb") as file:
         file.write(data)
+        if flush:
+            file.flush()
+            os.fsync(file.fileno())
     part.replace(path)
     return Saved(path, piece.title, piece.artist, piece.n, len(data), time.time())
 

@@ -101,7 +101,8 @@ class Store:
                 return  # it was deleted in the meantime
             self._saving.remove(slot)
             try:
-                saved = await job(write_song, self.directory, piece)
+                # The ones it replaces are deleted below, and the power may fail just then.
+                saved = await job(write_song, self.directory, piece, bool(replaces))
                 reason = "less than 300 MB is free on the disk"
             except OSError as e:
                 saved, reason = None, str(e)
