@@ -1714,7 +1714,7 @@ async def test_a_shutdown_waits_for_the_light_and_the_disk(hass, hass_ws_client,
 
     def slowly(*args):
         time.sleep(0.5 if slow == "disk" else 0)
-        return write_song(directory, piece)
+        return write_song(*args)
 
     monkeypatch.setattr("custom_components.music_reactive.store.write_song", slowly)
     computer = await Computer.connect(hass, hass_ws_client)
@@ -1730,16 +1730,21 @@ async def test_a_shutdown_waits_for_the_light_and_the_disk(hass, hass_ws_client,
     assert (await computer.ws.receive_json())["error"]["code"] == "stopping"
 
 
-@pytest.mark.parametrize("lost", [1, 2, 99])
+@pytest.mark.parametrize("lost", [0, 1, 2, 99])
 async def test_a_shutdown_checks_that_the_light_is_back(hass, hass_ws_client, monkeypatch, lost):
     monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.2)
     monkeypatch.setattr(drivers, "SHUTDOWN_CHECK", 1.0 if lost == 99 else 20)
     monkeypatch.setattr(drivers, "RESTORE_RETRIES", 99)
     seen, is_restored = [], drivers.GenericLightDriver.is_restored
-    monkeypatch.setattr(
-        drivers.GenericLightDriver, "is_restored", lambda self: seen.append(is_restored(self)) or seen[-1]
-    )
     light, ws = await _started(hass, hass_ws_client)
+
+    def look(driver):
+        seen.append(is_restored(driver))
+        if lost == 0 and len(seen) == 1:  # a music command lands after the restore was seen to work
+            hass.loop.call_soon(light._arrives, {"brightness": 255})
+        return seen[-1]
+
+    monkeypatch.setattr(drivers.GenericLightDriver, "is_restored", look)
     await _play(hass, ws, 2, 4)
     await asyncio.sleep(0.3)  # no command is on its way
     assert light.brightness == 255
@@ -1750,7 +1755,25 @@ async def test_a_shutdown_checks_that_the_light_is_back(hass, hass_ws_client, mo
     if lost == 99:
         assert light.brightness == 255 and 1 <= took < 8 and not any(seen)
     else:
-        assert light.brightness == 100 and seen[: lost + 1] == [False] * lost + [True]
+        assert light.brightness == 100
+        assert seen == ([False] * lost if lost else [True, False]) + [True, True]
+
+
+async def test_a_shutdown_checks_the_restore_of_the_session_before(hass, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.1)
+    light, ws = await _started(hass, hass_ws_client)
+    await _play(hass, ws, 2, 4)
+    light.lose, light.slow = 1, 0.5  # the restore is still on its way at the shutdown, and gets lost
+    await ws.send_json({"id": 20, "type": "music_reactive/stop", "session_id": 1})
+    await ws.receive_json()
+    await ws.send_json({"id": 21, "type": "music_reactive/start"})
+    await ws.receive_json()
+    await ws.send_json({"id": 22, "type": "music_reactive/frame", "session_id": 21, "i": 1.0})
+    await _wait_for(
+        hass, lambda: (now := hass.data[DOMAIN]["session"]) and now.session_id == 21 and now.drivers
+    )
+    await session.shut_down(hass)
+    assert light.brightness == 100
 
 
 @pytest.mark.parametrize("why", ["off", "going off", "offline", "never touched"])

@@ -537,6 +537,8 @@ class Driver:
     async def settle(self) -> None:
         """Stop, and wait until the light is seen to be back, because nobody can check it later."""
         await self.stop()
+        if self._previous is not None:
+            await self._previous.settle()  # we never took over, so its restore is the one that counts
         if self._verify_task is not None and self._is_on() and time.monotonic() >= self._off_until:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._checked.wait(), SHUTDOWN_CHECK)
@@ -606,8 +608,7 @@ class Driver:
                 matches = 0
                 continue
             if self.is_restored():
-                matches += 1
-                self._checked.set()
+                matches += 1  # once isn't enough: a music command may still land after the restore
                 continue
             context = self.hass.states.get(self.entity_id).context
             if context.user_id or context.parent_id or not self._is_on():
