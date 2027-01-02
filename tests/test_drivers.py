@@ -155,7 +155,7 @@ async def test_an_unchanged_light_is_refreshed_now_and_then(hass, driver, monkey
 
 
 async def test_a_beat_after_a_quiet_moment_goes_out_at_once(driver, monkeypatch):
-    monkeypatch.setattr(drivers, "REFRESH", 1.0)
+    monkeypatch.setattr(drivers, "REFRESH", 10.0)
     driver.rate = 2.9
     driver._interval = 1 / 2.9
     loop = asyncio.get_running_loop()
@@ -206,7 +206,8 @@ async def desk(hass):
 
 
 async def _hold(driver, seconds, level=0.5):
-    for _ in range(round(seconds / 0.01)):
+    end = asyncio.get_running_loop().time() + seconds
+    while asyncio.get_running_loop().time() < end:
         driver.update(Colour(0, 1, level))
         await asyncio.sleep(0.01)
 

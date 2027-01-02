@@ -5,10 +5,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from collections.abc import Callable
 from typing import Any
 
 import websockets
 from websockets.exceptions import ConnectionClosed, WebSocketException
+
+# What Home Assistant can report in the result of music_reactive/start and in the events after it.
+_NEWS = {"known_songs", "calibrate", "early"}
 
 
 class AuthError(Exception):
@@ -35,7 +39,8 @@ def websocket_url(url: str) -> str:
 class HAConnection:
     """One authenticated websocket connection."""
 
-    def __init__(self, url: str, token: str) -> None:
+    def __init__(self, url: str, token: str, on_setting: Callable[[], None] | None = None) -> None:
+        """`on_setting` is called each time Home Assistant reports one of _NEWS."""
         self._url = websocket_url(url)
         self._token = token
         self._ws: Any = None
@@ -44,6 +49,10 @@ class HAConnection:
         self._reader: asyncio.Task | None = None
         self.ended: asyncio.Queue[tuple[int, str]] = asyncio.Queue()
         self.ha_version = ""
+        self.known_songs = False  # whether Home Assistant recognises songs, as last reported
+        self.early = False  # whether it knows the one that is playing
+        self.calibrate = False  # whether Home Assistant wants the click
+        self._on_setting = on_setting
 
     async def connect(self) -> None:
         try:
@@ -79,6 +88,14 @@ class HAConnection:
         try:
             async for raw in self._iter():
                 msg = json.loads(raw)
+                news = msg.get("result") or msg.get("event")
+                if isinstance(news, dict) and not news.keys().isdisjoint(_NEWS):
+                    self.known_songs = bool(news.get("known_songs", self.known_songs))
+                    for name in ("calibrate", "early"):
+                        if name in news or "session_id" in news:  # a new session starts without
+                            setattr(self, name, bool(news.get(name)))
+                    if self._on_setting is not None:
+                        self._on_setting()
                 if msg.get("type") == "result":
                     fut = self._pending.pop(msg["id"], None)
                     if fut is not None and not fut.done():

@@ -17,7 +17,7 @@ colour about 20 times a second. A Home Assistant custom integration turns those 
 commands, up to 5 per second by default. It works with any light in Home Assistant that can dim; colour
 lights also change colour.
 
-> Status: **0.2.1, early.** Tested on IKEA lights over Matter, a Hue bulb over Zigbee (ZHA), a Tuya
+> Status: **0.3.0, early.** Tested on IKEA lights over Matter, a Hue bulb over Zigbee (ZHA), a Tuya
 > ceiling fan's light and HA's test harness.
 > See [PLAN.md](PLAN.md) for the design.
 
@@ -79,6 +79,52 @@ counts as on while any of its lights is on, and then the music lights all of the
 `mrl-client devices` lists outputs; `mrl-client run --device "Speakers"` picks one.
 `mrl-client run --dry` shows the analysis without touching Home Assistant.
 
+### Songs it has heard before
+
+Every light takes a moment to react, so lights that follow the music live are always a little late. Home
+Assistant therefore saves the levels of each song it gets. When the song plays again, it recognises it by
+its sound within a second or two, and the lights get their commands early. The first time a song plays, the
+lights follow it live.
+
+**Tune each light:** turn the light on, pause the music and switch on **Calibrate** on its device page. Your
+computer plays a steady click and the light flashes with it. Move **Light delay** until the two happen
+together: raise it if the flash comes after the click, lower it if it comes before. Slow speakers, such
+as Bluetooth ones, are taken into account that way too.
+
+#### What is saved, and where
+
+- **Per song:** its title and artist, the levels of every 21 ms of sound, and a fingerprint of every other
+  one. No audio, and it can't be turned back into sound. A song takes about 35 KB.
+- **Where:** in `.cache/music_reactive` in Home Assistant's configuration folder. Home Assistant leaves
+  `.cache` out of its own backups.
+- **How much:** about 1,000 songs (55 hours, 35 MB). After that, the songs that were unused the longest go
+  first. Nothing is saved while less than 300 MB is free.
+- **Easy on an SD card:** a known song is read once when it starts (each version of it, if there are more),
+  and a new one is written once when it ends. Playing known songs writes nothing, unless a part was still
+  missing. Only after a session is it noted when they were last played.
+- **Only sound with a title:** the client asks Windows what your player shows, so calls and games are left
+  out. A video in a browser usually has a title too. On Linux and macOS the client can't read titles yet:
+  turn on **Also save sound without a title** there. Everything you hear for 30 seconds or longer is then
+  saved, including calls, and someone with the files could check whether a particular recording was played.
+- **Songs you skip:** the part you heard is saved if it is 30 seconds or longer. At the next play the lights
+  are early up to there and live from there on, and the missing part is added to the song.
+- **For any light:** the music is saved, not what your lights did. Lights you add later can use all of it.
+
+#### See, export, delete or turn it off
+
+Under **Settings → Devices & services → Music Reactive Lighting → General settings → Configure**:
+
+- **Saved songs** lists them. Tick the ones to delete.
+- **Export songs** makes a file with all songs, or the ones you tick: as a backup, for another Home
+  Assistant, or for a friend. The download link works for 10 minutes, for anyone who has it. The file shows
+  its reader the titles you listened to.
+- **Import songs** reads such a file. Songs you already have are skipped and none of yours are replaced.
+- **Delete all saved songs** clears everything.
+- **Settings for all lights** has **Send known songs early**. When it is off, nothing is saved and the lights
+  always follow live.
+
+To keep one computer out of it, start its client with `--live`. It then sends neither fingerprints nor titles.
+
 ## Settings (per light)
 
 Open the light's entry under **Devices & services → Music Reactive Lighting → Configure**.
@@ -93,18 +139,22 @@ Open the light's entry under **Devices & services → Music Reactive Lighting �
 | Saturation | 100 % | Lower for pastel colours |
 | Beat boost | 0 % | Extra flash on each detected beat (the analysis already follows hits) |
 | Maximum updates per second | 0 (auto) | Auto = 5; you can set 1 to 10. A light only gets an update when the music has changed enough to see, or after a second without one if the light is free, so a beat rarely has to wait for a turn. A light that can't be updated about three times a second follows the average loudness instead of single beats. Updates slow down by themselves when commands take long or fail, or the light drops offline |
+| Light delay | 200 ms | How early this light gets its commands when the song is known (0 to 500 ms) |
 | Enabled | on | Whether this light takes part |
 
 Each enrolled light also gets entities you can put on a dashboard or use in automations:
 **Music colour** (a light-style control with a colour wheel: picking a colour switches to static
 mode; on = static mode, off = back to the previous mode; its brightness slider sets the maximum
 brightness),
-**Follow music** (switch), **Colour mode** and **Brightness follows** (selects), and **Music session active** (binary sensor;
+**Follow music** (switch), **Colour mode** and **Brightness follows** (selects), **Light delay** (slider),
+**Calibrate** (switch; turns itself off after a minute),
+and **Music session active** (binary sensor;
 its `max_updates_per_second` attribute is the maximum you set, not the slower rate a struggling light gets).
 
 ## Security
 
 - The client talks only to Home Assistant's own websocket API; no new port is opened.
+- It sends levels, fingerprints of the sound and the title of the song, never audio.
 - Commands require an administrator token, and only lights you enrolled can be driven.
 - Lights are driven only through Home Assistant's own `light.turn_on` and `light.turn_off` actions; the
   integration never sees device keys.

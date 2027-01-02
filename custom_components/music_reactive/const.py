@@ -5,6 +5,8 @@ from __future__ import annotations
 DOMAIN = "music_reactive"
 
 CONF_LIGHT = "light"
+# The unique id of the one entry without a light, which holds the settings for all of them.
+GENERAL = "general"
 
 OPT_ENABLED = "enabled"
 OPT_MODE = "mode"
@@ -16,6 +18,10 @@ OPT_BEAT_BOOST = "beat_boost"
 OPT_MAX_RATE = "max_rate"
 OPT_SOURCE = "source"
 OPT_COLOR = "color"
+OPT_DELAY = "delay"
+# In the general entry only:
+OPT_KNOWN_SONGS = "known_songs"
+OPT_SAVE_UNTITLED = "save_untitled"
 OPT_LAST_MODE = "last_mode"  # mode to return to when the Music colour control is turned off
 
 MODE_SCROLL = "scroll"
@@ -38,11 +44,26 @@ DEFAULT_OPTIONS = {
     OPT_SATURATION: 100,
     OPT_BEAT_BOOST: 0,
     OPT_MAX_RATE: 0,
+    OPT_DELAY: 200,
 }
+DEFAULT_GENERAL_OPTIONS = {OPT_KNOWN_SONGS: True, OPT_SAVE_UNTITLED: False}
 
 # Updates per second when OPT_MAX_RATE is 0 (auto).
 AUTO_RATE_GENERIC = 5
 MAX_RATE_LIMIT = 10
+
+# A light's delay, in ms. Frames can come early by the longest of these, so that every light can get
+# its commands ahead of the music by its own delay.
+MAX_DELAY = 500
+DELAY_STEP = 10
+
+# Calibrating a light: the client plays a click and the light flashes with it. It stops this long after
+# the start or the last change of a setting (seconds)...
+CALIBRATION_TIME = 60.0
+# ...and this is how long the client gets to play its first click and hear it.
+CALIBRATION_ANSWER = 8.0
+# How dark the light goes between two flashes (%).
+CALIBRATION_MIN_BRIGHTNESS = 10
 
 # A session ends (and lights are restored) after this long without a frame.
 SESSION_TIMEOUT = 5.0
