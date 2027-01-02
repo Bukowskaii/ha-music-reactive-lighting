@@ -160,8 +160,10 @@ Nothing shipped depends on these since 0.2.0. They are kept for a possible futur
    restored at session end (timeout 5 s with no frames), unless the light is off by then. What is
    captured is the light's HA state, and only values that were actually read are put back; nothing is
    guessed. HA doesn't report the look of a light that is off, so such a light is not driven. The one
-   thing sent to a light that is off or going off is someone's own "turn off" again, if a music command
-   was already on its way when they gave it.
+   thing sent to a light that is off or going off is someone's own "turn off" again: at once if a music
+   command was already on its way when they gave it, and at most twice more if the light is on 2, 4 or
+   6 s after it although nobody turned it on through HA. Only if a command of ours ended less than
+   5 s before, because a light can still finish that one (seen on a hub: on again 2.7 s after "off").
 3. Streamed updates within a session: no more than 5/s per light by default, and never more than
    10/s whatever the user sets. A restore, or the start of a new session, is sent in addition.
 4. The client holds no device keys and talks only to HA.
@@ -259,8 +261,9 @@ are flashes, marked with `c`, and go only to the light whose switch was turned o
 An event `{calibrate: false}` ends it. Flashes that arrive later, and music that arrives during it, are
 dropped. A client that doesn't answer within 8 s is too old; the switch says so.
 `music_reactive/stop {session_id}`
-When Home Assistant shuts down, it first ends the session and waits until the lights are back and the songs
-are saved (20 s at most); a `start` that arrives then is refused. This is a shutdown job, because at HA's stop
+When Home Assistant shuts down, it first ends the session and waits until the lights are seen to be back (the
+first look is after 3 s; the restore is repeated if needed, for 10 s) and the songs are saved (HA allows 20 s);
+a `start` that arrives then is refused. This is a shutdown job, because at HA's stop
 event the tasks that send to the lights are cancelled already (up to 0.2.1 a restart during music left the
 lights in the music's last colour).
 Server-side: if no frame arrives for 5 s, the session ends and lights are restored. The client

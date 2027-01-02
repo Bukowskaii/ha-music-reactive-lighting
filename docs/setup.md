@@ -103,7 +103,8 @@ Assistant (it is restored immediately and rejoins when you turn it back on), or 
 with Ctrl+C to restore every light that is on.
 
 Lights that are off stay off: they join a few seconds after you turn them on. If you turn a light off
-in Home Assistant while the music plays, it stays off. With a wall switch, remote or another app, a
+in Home Assistant while the music plays, it stays off. For a few seconds, the integration checks that it
+does and turns it off again if it comes back on, also if that was you at a wall switch. With a wall switch, remote or another app, a
 light that reports slowly can come back on, because the next update may go out before Home Assistant
 knows; turn it off in Home Assistant instead. After you turn a light off during the music, it may
 still have the music's colour the next time it comes on.

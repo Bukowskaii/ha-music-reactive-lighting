@@ -87,6 +87,13 @@ ON_SETTLE = 2.0
 # Lights behind a hub report late (3.2 s was measured), and an update sent in the meantime would
 # turn it back on.
 OFF_SETTLE = 10.0
+# A light that gets "turn off" within this time after a command of ours may still finish that command
+# and come on again (after 2.7 s was measured). So check this often, this many times, and repeat the
+# "turn off" at most so often.
+OFF_RACE = 5.0
+OFF_CHECK = 2.0
+OFF_CHECKS = 3
+OFF_RETRIES = 2
 # How long after a restore HA may still show the music colours. Lights behind a hub report
 # late: up to 7 s was measured on Matter lights.
 RESTORE_SETTLE = 15.0
@@ -94,6 +101,8 @@ RESTORE_SETTLE = 15.0
 RESTORE_CHECK = 3.0
 RESTORE_VERIFY = 60.0
 RESTORE_RETRIES = 3
+# When Home Assistant shuts down, wait up to this long until a light is seen to be back.
+SHUTDOWN_CHECK = 10.0
 # How far a restored colour may be from the captured one, in % of the colour wheel's radius.
 # Lights round and gamut-limit colours, so this is generous (about 9 degrees of hue).
 COLOUR_TOLERANCE = 15.0
@@ -162,7 +171,9 @@ class Driver:
         self._dropped_out = False
         self._off_until = 0.0  # someone is turning the light off: send nothing until then
         self._off_again: float | None = None  # the fade of that call, if ours may land after it
+        self._off_check: asyncio.Task | None = None
         self._sending = False
+        self._sent_at = -math.inf  # when our last command ended
         self._idle = asyncio.Event()  # no command of ours is on its way
         self._idle.set()
         self._context = Context()  # tells our own commands from other people's
@@ -179,6 +190,7 @@ class Driver:
         self._restored_at = 0.0
         self._new_look = False  # someone else has turned the light on since our last restore
         self._verify_task: asyncio.Task | None = None
+        self._checked = asyncio.Event()  # the restore was seen to work, or there is no more to do
         self._stop_task: asyncio.Task | None = None
         self._halt = asyncio.Event()
 
@@ -210,6 +222,7 @@ class Driver:
         dark = _is_zero(data.get(ATTR_BRIGHTNESS)) or _is_zero(data.get(ATTR_BRIGHTNESS_PCT))  # means off
         if (service == SERVICE_TURN_ON and not dark) or (service == SERVICE_TOGGLE and not self._is_on()):
             self._off_until, self._off_again = 0.0, None
+            self._stop_off_check()
             self._restored_at = 0.0  # it may have a new look now
             self._new_look = True
             return
@@ -217,9 +230,12 @@ class Driver:
         with contextlib.suppress(TypeError, ValueError):
             fade = float(data.get(ATTR_TRANSITION) or 0)
         self._off_until = time.monotonic() + fade + OFF_SETTLE
+        self._stop_off_check()
         if self._sending:
             # That command may reach the light after this one and turn it back on.
             self._off_again = fade
+        elif time.monotonic() - self._sent_at < OFF_RACE:
+            self._start_off_check(fade)
 
     def _is_target(self, data: dict[str, Any]) -> bool:
         """Whether a call with this service data is for this light (as HA resolves targets)."""
@@ -309,7 +325,7 @@ class Driver:
                 await asyncio.wait([previous._stop_task])
             if not previous._captured:
                 # It never touched the light, so only the one before it matters (if any).
-                previous._unsubscribe()
+                self._take_off_check(previous)
                 previous = self._previous = previous._previous
         if previous is not None:
             await previous._idle.wait()  # its restore must not land after what we or others do next
@@ -318,7 +334,7 @@ class Driver:
         if previous is not None:
             if previous._verify_task is not None:
                 previous._verify_task.cancel()
-            previous._unsubscribe()
+            self._take_off_check(previous)
         waited = was_off = False
         while not self._stopped and (waited or not self._may_send()):
             waited = not self._may_send()
@@ -440,15 +456,46 @@ class Driver:
             await command
         finally:
             self._sending = False
+            self._sent_at = time.monotonic()
             try:
                 if self._off_again is not None:
-                    await self._turn_off_again()
+                    fade, self._off_again = self._off_again, None
+                    self._start_off_check(fade)
+                    await self._turn_off_again(fade)
             finally:
                 self._idle.set()
 
-    async def _turn_off_again(self) -> None:
+    @callback
+    def _start_off_check(self, fade: float) -> None:
+        self._stop_off_check()
+        self._off_check = self.hass.async_create_background_task(
+            self._check_off(fade), f"music_reactive off check {self.entity_id}"
+        )
+
+    @callback
+    def _stop_off_check(self) -> None:
+        if self._off_check is not None:
+            self._off_check.cancel()
+
+    def _take_off_check(self, previous: Driver) -> None:
+        """Listen in place of the previous driver, and go on with its check."""
+        self._sent_at = max(self._sent_at, previous._sent_at)
+        if previous._off_check is not None and not previous._off_check.done():
+            self._start_off_check(max(0.0, previous._off_until - OFF_SETTLE - time.monotonic()))
+        previous._unsubscribe()
+
+    async def _check_off(self, fade: float) -> None:
+        """Turn the light off again if it comes back on by itself. Ends when someone turns it on."""
+        await asyncio.sleep(fade)
+        retries = 0
+        for _ in range(OFF_CHECKS):
+            await asyncio.sleep(OFF_CHECK)
+            if self._is_on() and retries < OFF_RETRIES:
+                retries += 1
+                await self._turn_off_again()
+
+    async def _turn_off_again(self, fade: float = 0.0) -> None:
         """Repeat someone's "turn off" that a command of ours may have undone."""
-        fade, self._off_again = self._off_again, None
         self._off_until = time.monotonic() + fade + OFF_SETTLE
         data = {ATTR_ENTITY_ID: self.entity_id} | ({ATTR_TRANSITION: fade} if fade else {})
         try:
@@ -470,6 +517,7 @@ class Driver:
         if not self._enrolled and self._unsub_calls is not None:
             self._unsub_calls()
             self._unsub_calls = None
+            self._stop_off_check()  # we wouldn't hear any more that someone turns it on
 
     def _pace(self, took: float, failed: bool) -> float:
         """How long to wait after a command that took `took` seconds."""
@@ -485,6 +533,13 @@ class Driver:
         if self._stop_task is None:
             self._stop_task = self.hass.async_create_task(self._async_stop())
         return self._stop_task
+
+    async def settle(self) -> None:
+        """Stop, and wait until the light is seen to be back, because nobody can check it later."""
+        await self.stop()
+        if self._verify_task is not None and self._is_on() and time.monotonic() >= self._off_until:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._checked.wait(), SHUTDOWN_CHECK)
 
     async def _async_stop(self) -> None:
         self._stopped = True
@@ -531,8 +586,10 @@ class Driver:
         try:
             await self._async_verify_restore()
             # Keep watching for as long as the next session may take over the captured look.
+            self._checked.set()
             await asyncio.sleep(max(0.0, self._restored_at + RESTORE_SETTLE - time.monotonic()))
         finally:
+            self._checked.set()
             self._rest()
 
     async def _async_verify_restore(self) -> None:
@@ -550,6 +607,7 @@ class Driver:
                 continue
             if self.is_restored():
                 matches += 1
+                self._checked.set()
                 continue
             context = self.hass.states.get(self.entity_id).context
             if context.user_id or context.parent_id or not self._is_on():

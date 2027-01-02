@@ -89,7 +89,7 @@ async def shut_down(hass: HomeAssistant) -> None:
     if (session := data.get("session")) is not None:
         session.end("shutdown")
     await asyncio.gather(
-        *(driver.stop() for driver in _stopped_drivers(hass).values()),  # also if it ended just before
+        *(driver.settle() for driver in _stopped_drivers(hass).values()),  # also if it ended just before
         get_store(hass).settle(),
         return_exceptions=True,
     )

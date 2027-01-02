@@ -588,7 +588,8 @@ class _LateLight:
     """A light behind a hub: HA shows what it does `delay` seconds later.
 
     Commands to turn it on take `slow` seconds to reach it, and do so even if the caller gives up. The
-    next `lose` of them get lost. A new command ends a running fade.
+    next `lose` of them get lost. A new command ends a running fade. After the next `relapses` times it is
+    turned off, it comes on again by itself.
     """
 
     def __init__(self, hass: HomeAssistant, on: bool = True, delay: float = 0.0) -> None:
@@ -596,6 +597,8 @@ class _LateLight:
         self.ignore_off = False
         self.slow = 0.0
         self.lose = 0
+        self.relapses, self.relapse_after = 0, 0.05
+        self.offs = 0
         self.fade: asyncio.TimerHandle | None = None
         self.commands = 0
 
@@ -632,12 +635,16 @@ class _LateLight:
         self._changed()
 
     async def turn_off(self, call: ServiceCall) -> None:
+        self.offs += 1
         if not self.ignore_off:
             self.fade = self.hass.loop.call_later(call.data.get("transition", 0), self._off)
 
     def _off(self) -> None:
         self.on = False
         self._changed()
+        if self.relapses:
+            self.relapses -= 1
+            self.hass.loop.call_later(self.relapse_after, self._arrives, {"brightness": 172})
 
 
 def _register(hass: HomeAssistant) -> dict[str, dict]:
@@ -806,6 +813,67 @@ async def test_turning_off_wins_from_a_command_on_its_way(hass, hass_ws_client, 
     await asyncio.sleep(0.4)
     assert light.on is on_again
     await _stop(hass, ws, 50)
+
+
+@pytest.mark.parametrize("relapses", [1, 2, 9])
+@pytest.mark.parametrize("then", ["the music goes on", "the music ends", "a new session", "two new sessions"])
+async def test_a_light_that_comes_on_again_by_itself_is_turned_off(
+    hass, hass_ws_client, monkeypatch, relapses, then
+):
+    monkeypatch.setattr(drivers, "OFF_CHECK", 0.5)
+    light, ws = await _started(hass, hass_ws_client)
+    await _play(hass, ws, 2, 4)
+    sent = light.commands
+    light.relapses, light.relapse_after = relapses, 0.25
+    await hass.services.async_call("light", "turn_off", {"entity_id": LIGHT}, blocking=True)
+    if then != "the music goes on":
+        await _stop(hass, ws, 20)
+    for n in {"a new session": [21], "two new sessions": [21, 31]}.get(then, []):
+        await ws.send_json({"id": n, "type": "music_reactive/start"})
+        while (answer := await ws.receive_json())["id"] != n:
+            pass
+        assert answer["success"]
+        frame = {"id": n + 1, "type": "music_reactive/frame", "session_id": n, "i": 1.0}
+        await ws.send_json(frame)
+        await asyncio.sleep(0.05)
+    await _wait_for(hass, lambda: light.offs == min(1 + relapses, 3), 5)
+    await asyncio.sleep(1)
+    assert light.commands == sent
+    assert light.on is (relapses == 9)  # it doesn't try for ever
+    assert light.offs == min(1 + relapses, 3)
+
+
+async def test_checking_that_a_light_stays_off_does_not_cut_a_fade_short(hass, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(drivers, "OFF_CHECK", 0.1)
+    light, ws = await _started(hass, hass_ws_client)
+    light.slow = 0.5
+    await ws.send_json({"id": 2, "type": "music_reactive/frame", "session_id": 1, "i": 1.0})
+    await _wait_for(hass, lambda: light.commands == 1)
+    fade = {"entity_id": LIGHT, "transition": 1}
+    await hass.services.async_call("light", "turn_off", fade, blocking=True)
+    await asyncio.sleep(1.3)  # the command arrived after 0.5 s and ended the fade, which began again
+    assert light.on and light.offs == 2
+    await _wait_for(hass, lambda: not light.on, 2)
+
+
+@pytest.mark.parametrize("who", ["someone", "someone long after the music"])
+async def test_a_light_that_someone_turns_on_again_stays_on(hass, hass_ws_client, monkeypatch, who):
+    monkeypatch.setattr(drivers, "OFF_CHECK", 0.3)
+    light, ws = await _started(hass, hass_ws_client)
+    await _play(hass, ws, 2, 4)
+    if who != "someone":
+        monkeypatch.setattr(drivers, "OFF_RACE", 0.3)
+        await _stop(hass, ws, 20)
+        await asyncio.sleep(0.4)
+    await hass.services.async_call("light", "turn_off", {"entity_id": LIGHT}, blocking=True)
+    await asyncio.sleep(0.05)
+    if who == "someone":
+        await hass.services.async_call("light", "turn_on", {"entity_id": LIGHT}, blocking=True)
+    else:
+        light.on = True  # at the wall
+        light.report(True, 100)
+    await asyncio.sleep(1.2)
+    assert light.on and light.offs == 1
 
 
 async def test_turning_off_wins_while_the_music_plays_on(hass, hass_ws_client):
@@ -1621,7 +1689,10 @@ async def test_a_song_is_early_the_second_time(hass, light, hass_ws_client, disk
 
 
 @pytest.mark.parametrize("expected_lingering_timers", [True])  # the heartbeat of the client's connection
-async def test_a_shutdown_saves_the_song_and_restores_the_light(hass, light, hass_ws_client, disk):
+async def test_a_shutdown_saves_the_song_and_restores_the_light(
+    hass, light, hass_ws_client, disk, monkeypatch
+):
+    monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.1)
     on, _off = light
     await _setup(hass)
     computer = await Computer.connect(hass, hass_ws_client)
@@ -1635,6 +1706,7 @@ async def test_a_shutdown_saves_the_song_and_restores_the_light(hass, light, has
 
 @pytest.mark.parametrize("slow", ["light", "disk"])
 async def test_a_shutdown_waits_for_the_light_and_the_disk(hass, hass_ws_client, disk, monkeypatch, slow):
+    monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.1)
     lamp = _LateLight(hass)
     await lamp.setup()
     await _setup(hass)
@@ -1655,6 +1727,50 @@ async def test_a_shutdown_waits_for_the_light_and_the_disk(hass, hass_ws_client,
     assert len(list(disk.glob("*.song"))) == 1
     await computer.ws.send_json({"id": 2000, "type": "music_reactive/start"})
     assert (await computer.ws.receive_json())["error"]["code"] == "stopping"
+
+
+@pytest.mark.parametrize("lost", [1, 2, 99])
+async def test_a_shutdown_checks_that_the_light_is_back(hass, hass_ws_client, monkeypatch, lost):
+    monkeypatch.setattr(drivers, "RESTORE_CHECK", 0.2)
+    monkeypatch.setattr(drivers, "SHUTDOWN_CHECK", 1.0 if lost == 99 else 20)
+    monkeypatch.setattr(drivers, "RESTORE_RETRIES", 99)
+    seen, is_restored = [], drivers.GenericLightDriver.is_restored
+    monkeypatch.setattr(
+        drivers.GenericLightDriver, "is_restored", lambda self: seen.append(is_restored(self)) or seen[-1]
+    )
+    light, ws = await _started(hass, hass_ws_client)
+    await _play(hass, ws, 2, 4)
+    await asyncio.sleep(0.3)  # no command is on its way
+    assert light.brightness == 255
+    light.lose = lost
+    begin = time.monotonic()
+    await session.shut_down(hass)
+    took = time.monotonic() - begin
+    if lost == 99:
+        assert light.brightness == 255 and 1 <= took < 8 and not any(seen)
+    else:
+        assert light.brightness == 100 and seen[: lost + 1] == [False] * lost + [True]
+
+
+@pytest.mark.parametrize("why", ["off", "going off", "offline", "never touched"])
+async def test_a_shutdown_does_not_wait_without_need(hass, hass_ws_client, monkeypatch, why):
+    monkeypatch.setattr(drivers, "RESTORE_CHECK", 30)
+    monkeypatch.setattr(drivers, "SHUTDOWN_CHECK", 30)
+    light, ws = await _started(hass, hass_ws_client, on=why != "never touched")
+    await _play(hass, ws, 2, 4)
+    assert bool(light.commands) is (why != "never touched")
+    if why in ("off", "going off"):
+        off = {"entity_id": LIGHT} | ({"transition": 30} if why == "going off" else {})
+        await hass.services.async_call("light", "turn_off", off, blocking=True)
+        await asyncio.sleep(0.05)
+        assert light.on is (why == "going off")
+    elif why == "offline":
+        light.lose = 9
+        hass.states.async_set(LIGHT, "unavailable")
+    async with asyncio.timeout(10):
+        await session.shut_down(hass)
+    if light.fade:
+        light.fade.cancel()
 
 
 async def test_nothing_is_saved_when_turned_off(hass, light, hass_ws_client, disk):
