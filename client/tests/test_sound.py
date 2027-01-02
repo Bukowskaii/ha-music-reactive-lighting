@@ -172,13 +172,16 @@ async def test_the_end_of_a_session_stops_listening_at_once(monkeypatch):
     assert not runner.listener.on
 
 
-async def test_titles_are_only_read_while_wanted(monkeypatch):
+@pytest.mark.parametrize("trouble", [OSError, AttributeError, None])
+async def test_titles_are_only_read_while_wanted(monkeypatch, trouble):
     asked = []
 
     async def ask(self):
         asked.append(1)
-        if len(asked) == 2:
-            raise OSError  # the player was closed just then
+        if len(asked) == 2:  # the player was closed just then
+            if trouble is None:
+                await asyncio.Event().wait()  # no answer at all
+            raise trouble
         return "Song", "Band"
 
     monkeypatch.setattr(titles.Titles, "_ask", ask)
@@ -192,7 +195,8 @@ async def test_titles_are_only_read_while_wanted(monkeypatch):
         wanted = len(seen) < 4
         reader.supported = len(seen) < 5  # which ends it
 
-    monkeypatch.setattr(titles, "asyncio", SimpleNamespace(sleep=pause))
+    monkeypatch.setattr(titles, "ANSWER", 0.2)
+    monkeypatch.setattr(titles, "asyncio", SimpleNamespace(sleep=pause, timeout=asyncio.timeout))
     await reader.watch(lambda: wanted)
     song = ("Song", "Band")
     assert seen == [(0, titles.NOTHING), (1, song), (2, titles.NOTHING), (3, song), (3, titles.NOTHING)]

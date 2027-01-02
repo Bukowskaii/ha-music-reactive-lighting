@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 NOTHING = ("", "")
 EVERY = 1.0
+ANSWER = 10.0  # seconds that Windows gets to answer
 
 
 class Titles:
@@ -30,10 +31,11 @@ class Titles:
         if not self.supported:
             return NOTHING
         try:
-            return await self._ask()
+            async with asyncio.timeout(ANSWER):
+                return await self._ask()
         except ImportError:
             self.supported = False
-        except (OSError, RuntimeError):  # the player was closed just now, or Windows doesn't answer
+        except Exception:  # the player was closed just now, or Windows doesn't answer
             self._manager = None
         return NOTHING
 
