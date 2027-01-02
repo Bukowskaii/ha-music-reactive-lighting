@@ -192,7 +192,8 @@ nothing is saved there until you turn on **Also save sound without a title**.
 Update both the integration and the client. If only one of them is new, the lights just keep following live.
 
 To go back to 0.2 later, delete the **General settings** entry first: 0.2 doesn't know it, and the client
-can't start while it is there.
+can't start while it is there. That deletes the saved songs too. To keep them for later, use **Export songs**
+before, and import the file when you have 0.3 again.
 
 ## Upgrading from 0.1.0
 
